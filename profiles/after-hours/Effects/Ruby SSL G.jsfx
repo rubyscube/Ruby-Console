@@ -1,0 +1,287 @@
+desc:Ruby SSL G
+version:1.2.3
+options:no_meter
+options:gmem=RubySSLremote1
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+filename:0,roller0.png
+filename:1,roller1.png
+filename:2,roller2.png
+filename:3,roller3.png
+filename:4,roller4.png
+filename:5,roller5.png
+filename:6,roller6.png
+filename:7,roller7.png
+filename:8,roller8.png
+@init
+gfx_ext_retina=1;gfx_ext_flags=256;
+@gfx 220 600
+
+function ink(col) (gfx_set(((col>>16)&255)/255,((col>>8)&255)/255,(col&255)/255,1););
+function disk(x,y,r,col) (ink(col);gfx_circle(x,y,r,1,1););
+function dash(x,y,a,r,s,w,col) local(i,j,n) (
+  ink(col); i=sin(a); j=-cos(a); n=ceil(s-r);
+  loop(n+1,gfx_circle(x+i*r,y+j*r,w/2,1,1);r+=1;);
+);
+function textat(x,y,size,limit,col,str) local(tw,th) (
+ gfx_setfont(1+max(7,floor(size))%7,"Helvetica Neue",max(7,floor(size)),'b');
+ gfx_measurestr(str,tw,th);
+ tw>limit?(gfx_setfont(1+max(6,floor(size*limit/tw))%7,"Helvetica Neue",max(6,floor(size*limit/tw)),'b');gfx_measurestr(str,tw,th););
+ ink(col);gfx_x=floor(x-tw*0.5);gfx_y=floor(y-th*0.5);gfx_drawstr(str);
+);
+function box(x,y,w,h,c) (ink(c); gfx_rect(x,y,w,h););
+function send(k,v,endgesture) (
+ gmem[b+17]=token;gmem[b+18]=k;gmem[b+19]=v;gmem[b+20]=endgesture;
+ gmem[b+21]=time_precise();gmem[b+16]+=1;
+);
+// Ruby SSL G • dial scales follow the UADx switch positions.
+function linew(x1,y1,x2,y2,width,col) local(n,j) (
+ ink(col);
+ width<=1.1 ? gfx_line(x1,y1,x2,y2,1) : (
+   n=max(1,ceil(max(abs(x1-x2),abs(y1-y2))));
+   j=0;loop(n+1,gfx_circle(x1+(x2-x1)*j/n,y1+(y2-y1)*j/n,width/2,1,1);j+=1;);
+ );
+);
+function shade(x,y,w,h,c1,c2) local(r,g,b) (
+ r=(c1>>16)&255;g=(c1>>8)&255;b=c1&255;
+ gfx_gradrect(x,y,w,h,r/255,g/255,b/255,1,0,0,0,0,(((c2>>16)&255)-r)/(255*h),(((c2>>8)&255)-g)/(255*h),((c2&255)-b)/(255*h),0);
+);
+function dial(x,y,r,v,hi) local(j,a,m,t) (
+ m=i==3?5:i==4?4:i==5?2:8;
+ j=0;loop(m+1,
+   t=(j/m-0.5)*4.70;
+   disk(x+sin(t)*r*1.15,y-cos(t)*r*1.15,max(0.82,r*(m<7?0.072:0.052)),m<7?0xeae6db:0xb4afa3);
+   j+=1;
+ );
+ disk(x,y+r*0.11,r*1.01,0x101112);
+ disk(x,y,r,hi?0xffbc61:0x111315);
+ disk(x,y-r*0.04,r*0.918,0x636364);
+ disk(x,y+r*0.055,r*0.90,0x202225);
+ disk(x,y-r*0.042,r*0.829,0x817f79);
+ disk(x,y-r*0.092,r*0.786,0xe2ded2);
+ disk(x,y-r*0.036,r*0.772,hi?0xf4d6a2:0xb6b5ae);
+ disk(x,y-r*0.066,r*0.692,hi?0xffdfa9:0xc5c4bd);
+ a=(v-0.5)*4.70;
+ linew(x+sin(a)*r*0.04,y-cos(a)*r*0.04,x+sin(a)*r*0.775,y-cos(a)*r*0.775,max(1.65,r*0.145),0x151618);
+);
+function locate(i) (
+ colx=pad+((i-1)%2)*colw;
+ cx=floor(colx+colw*0.245);cy=floor(top+row*(floor((i-1)/2)+0.5));
+ tx=colx+colw*0.733;
+);
+// Expanded low end and compressed overload region.
+function sweep(db) (
+ db<=4?db*0.139:db<=6?0.556+(db-4)*0.061:db<=10?0.678+(db-6)*0.038:0.83+min(10,db-10)*0.017;
+);
+function meter(x,y,w,h,level,live) local(mx,my,px,py,unit,k,j,d,t,xx,yy,l,m,major,red,r,ns,thick,small,tip,bx,by) (
+ unit=min(h,w/1.65);small=w<110;
+ r=max(1,floor(unit*0.036));
+ shade(x,y,w,h,0x0b0c0d,0x595855);
+ box(x+r,y+r,w-2*r,h-2*r,0x090908);
+ x+=2*r;y+=2*r;w-=4*r;h-=4*r;
+ mx=x+w*0.5;my=y+h*0.96;
+ shade(x,y,w,h,0xc38846,0xf1bc72);
+ shade(x,y+h*0.055,w,h*0.93,0xffe0a5,0xd59b57);
+ gfx_gradrect(x,y+h*0.08,w,h*0.76,1,0.93,0.73,0.71,0,0,0,0,0,0,0,-0.71/(h*0.76));
+ gfx_gradrect(x,y,w*0.15,h,0.22,0.12,0.035,0.38,0,0,0,-0.38/(w*0.15),0,0,0,0);
+ gfx_gradrect(x+w*0.85,y,w*0.15,h,0.22,0.12,0.035,0,0,0,0,0.38/(w*0.15),0,0,0,0);
+ j=0;loop(48,
+  t=j/24-1;
+  xx=mx+t*w*0.445;yy=y+h*(0.291+0.205*t*t);
+  t+=1/24;
+  linew(xx,yy,mx+t*w*0.445,y+h*(0.291+0.205*t*t),max(1,unit*0.017),j>=36?0xaa3320:0x49301c);
+  j+=1;
+ );
+ k=0;loop(25,
+   d=k<=16?k/4:k<=22?k-12:k==23?15:20;
+   major=(d==0||d==2||d==4||d==10||d==20||(!small&&(d==1||d==3||d==6)));
+   t=2*sweep(d)-1;
+   xx=mx+t*w*0.445;yy=y+h*(0.291+0.205*t*t);
+   red=d>=8?0x9b2816:0x342416;
+   l=major?0.178:(d==floor(d)?0.134:0.076);
+   (!small||k%2==0||k>16)?linew(xx,yy,xx+(mx-xx)*l,yy+(my-yy)*l,max(1,unit*(major?0.022:0.010)),red);
+   major?(
+     sprintf(#graduation,"%d",d);
+     textat(mx+t*w*0.431,yy-h*0.131,unit*(small?0.185:0.152),w*(d==20?0.134:0.117),red,#graduation);
+   );
+   k+=1;
+ );
+ textat(mx,y+h*0.674,unit*(small?0.182:0.132),w*0.62,0x674727,small?"GR dB":"GR  •  dB");
+ t=2*sweep(level)-1;
+ px=mx+t*w*0.445*1.045;py=my+(y+h*(0.291+0.205*t*t)-my)*1.045;
+ live?(
+   gfx_set(0.21,0.13,0.05,0.32);gfx_line(mx+unit*0.04,my,px+unit*0.03,py+unit*0.02,1);
+   linew(mx,my,px,py,max(1.44,unit*0.023),0x471c13);
+   linew(mx+(px-mx)*0.69,my+(py-my)*0.69,px,py,max(1.42,unit*0.021),0xc03216);
+ );
+ box(x,y+h*0.912,w,h*0.09,0x443429);
+ disk(mx,my,unit*0.092,0x282321);
+ disk(mx,my,unit*0.052,0x88705a);
+ disk(mx,my,unit*0.032,0x392e24);
+ gfx_gradrect(x,y,w,h*0.29,1,1,1,0.18,0,0,0,0,0,0,0,-0.18/(h*0.29));
+);
+
+function value(i,v) local(j) (
+ j=floor(v*5+0.5);
+ i==1?sprintf(#val,"%+.1f",30*v-15):
+ i==2?sprintf(#val,"%.1f",15*v):
+ i==3?strcpy(#val,j==0?"0.1":j==1?"0.3":j==2?"1":j==3?"3":j==4?"10":"30"):
+ i==4?(j=floor(v*4+0.5);strcpy(#val,j==0?"0.1":j==1?"0.3":j==2?"0.6":j==3?"1.2":"AUTO");):
+ i==5?strcpy(#val,v<0.25?"2:1":v<0.75?"4:1":"10:1"):
+ sprintf(#val,"%.0f%%",v*100);
+);
+track=get_host_placement(slot,flags);
+// The well has a fixed face even while REAPER widens its scroll thumb.
+rubyFace=gfx_w;
+(gfx_ext_flags&1)?(
+ rubyNominal=110;
+ rubyTarget=rubyNominal*floor(.5+2*gfx_w/rubyNominal)/2;
+ gfx_w>=rubyTarget&&gfx_w<=rubyTarget*1.065?rubyFace=rubyTarget;
+ gfx_w>rubyFace?(gfx_set(.083,.085,.087,1);gfx_rect(rubyFace,0,gfx_w-rubyFace,gfx_h););
+);
+rubyWell=(gfx_ext_flags&1)&&rubyFace>0;
+rubyWell?(
+ rwK=rubyFace/rubyNominal;
+ rwH=floor(140*rwK+.5);rwY=floor(7*rwK+.5);rwOut=floor(140*rwK+.5);
+ gfx_getimgdim(101,rwA,rwB);
+ rwA!=rubyFace||rwB!=gfx_h?gfx_setimgdim(101,rubyFace,gfx_h);
+ gfx_dest=101;gfx_set(.112,.116,.119,1);gfx_rect(0,0,rubyFace,gfx_h);
+ rwMouse=mouse_y;mouse_y=(rwMouse-rwY)*rwH/rwOut;
+);
+
+// Draw controls and hit targets inside the same source rectangle used by gfx_blit.
+W=rubyFace;embedded=gfx_ext_flags&1;H=rubyWell?min(gfx_h,rwH):gfx_h;
+b=128+((track+1)*96+slot)*64;
+ok=track>=-1 && track<1300 && flags==0 && slot>=0 && slot<96;
+ok ? (token=gmem[b+9]; ok=token>0 && abs(time_precise()-gmem[b])<0.45;);
+pad=max(1,floor(W*0.02));
+// Ruby Digital master meter spans 82 of the 110 logical pixels.
+wideMaster=embedded && track==-1 && flags==0;
+top=floor(min(H*0.347,W*0.431));
+typeRow=(H-top-pad)/3;
+wideMaster?top=floor(min(H*0.375,W*0.478));
+row=(H-top-pad)/3;
+rdNominal=row;
+
+colw=(W-2*pad)/2;
+rad=min(colw*0.193,rdNominal*0.377);
+mp=wideMaster?0:max(1,floor(pad*0.4));
+meterw=wideMaster?floor(W*82/110+0.5):floor(W*(embedded?0.678:0.684));
+side=wideMaster?W*0.99:embedded?W*0.907:W-pad;
+sx=(meterw+mp+side)/2;
+sw=side-meterw-mp;
+keyw=min(sw*0.92,top*0.63);keyh=top*0.293;
+keytop=top*0.68;
+
+hot=0;i=1;
+loop(6,
+ locate(i);
+ sqr(mouse_x-cx)+sqr(mouse_y-cy)<sqr(rad*1.24) && (!embedded||mouse_x<W*0.885)?hot=i;
+ i+=1;
+);
+mouse_y>=0 && mouse_y<top && mouse_x>=0 && mouse_x<side ? hot=(mouse_y>=keytop-1 && mouse_x>=sx-keyw/2-2 && mouse_x<=sx+keyw/2+2)?7:8;
+!ok?hot=0;
+hintKey=hot;
+ (embedded && ok) && hintKey && !drag && !(mouse_cap&3) && mouse_wheel==0 && mouse_x>=0 && mouse_y>=0 && mouse_x<rubyFace && mouse_y<gfx_h ? (
+  gmem[66]=hintKey;gmem[67]=track+1;gmem[68]=slot;gmem[69]=time_precise();
+ );
+embedded?gfx_ext_flags=(hot||drag)?(gfx_ext_flags&(-513)):(gfx_ext_flags|512);
+down=mouse_cap&1;
+ok && down&&!prev && hot?(
+ hot==8?send(8,0,1):hot==7?send(7,1-gmem[b+7],1):(
+   drag=hot;start=gmem[b+hot];origin=lasty=mouse_y;held=token;
+ );
+);
+drag?(
+ !ok||held!=token?drag=0:!down?(send(9,0,1);drag=0;):mouse_y!=lasty?(
+   v=max(0,min(1,start+(origin-mouse_y)/(max(115*gfx_ext_retina,rad*4)*(mouse_cap&8?5:1))));
+   lasty=mouse_y;send(drag,v,0);
+ );
+);
+prev=down;
+embedded && ok && hot && hot<=6 && !drag ? (
+ gmem[1]=b;gmem[2]=hot;gmem[3]=token;gmem[5]=(mouse_cap&8)?1:0;gmem[4]=time_precise();published=1;
+) : published?(gmem[1]==b?gmem[2]=0;published=0;);
+mouse_wheel!=0?(
+ hot && hot<=6 && !drag ? (
+   step=hot==1?1/60:hot==2?1/30:hot==3?0.2:hot==4?0.25:hot==5?0.5:0.01;
+   send(hot,gmem[b+hot]+sign(mouse_wheel)*step/(hot<=2 && mouse_cap&8?5:1),1);
+ );
+ mouse_wheel=0;
+);
+powerOn=ok && gmem[b+7]>0.5;
+valid=ok && gmem[b+31] && gmem[b+8] && powerOn && gmem[b+37]<0.5 && gmem[b+38]<0.5 && gmem[b+39]>0.999 && gmem[b+6]>=0.25 && abs(time_precise()-gmem[b+36])<0.35 && gmem[b+35]>0.00000002;
+valid ? (
+  mix=gmem[b+6];
+  amp=exp(-gmem[b+34]*0.11512925465);
+  wetamp=(amp-(1-mix))/mix;
+  valid=wetamp>0.01;
+  reading=max(0,min(40,gmem[b+2]*15-8.685889638*log(max(0.01,wetamp))));
+);
+!valid?reading=0;
+now=time_precise();
+display=valid?max(reading,display-max(0,now-lastframe)*22):0;
+// Keep meter motion live. Report the largest observed GR per 300 ms.
+!valid ? (
+  grWindowEnd=0; grBucket=0; grNumber=0;
+) : (
+  grWindowEnd==0 || grSource!=token || now-lastframe>.45 || now<lastframe ? (
+    grSource=token; grWindowEnd=now+.300;
+    grBucket=reading; grNumber=reading;
+  ) : (
+    grBucket=max(grBucket,reading);
+    now>=grWindowEnd ? (
+      grNumber=grBucket; grBucket=0; grWindowEnd=now+.300;
+    );
+  );
+);
+lastframe=now;
+shade(0,0,W,H,0x303235,0x232527);
+box(0,0,W,top,0x191b1d);
+box(0,top-1,W,1,0x080909);
+box(0,top,W,1,0x48494a);
+meter(mp,mp,meterw,top-2*mp,display,valid);
+textat(sx,top*0.164,top*0.208,sw*0.94,hot==8?0xffb354:0xf4e9d7,"SSL G");
+valid?sprintf(#gr,"%.1f",grNumber):strcpy(#gr,"—");
+textat(sx,top*0.46,top*0.329,sw*0.98,0xffbb63,#gr);
+box(sx-keyw/2-1,keytop-1,keyw+2,keyh+2,0x080909);
+shade(sx-keyw/2,keytop,keyw,keyh,powerOn?0xffedb5:0x737475,powerOn?0xec973b:0x393c3f);
+textat(sx,keytop+keyh*0.49,keyh*0.797,keyw*0.84,powerOn?0x4c2911:0xfff2da,powerOn?"IN":"OUT");
+box(W*0.5,top+row*0.14,1,row*2.72,0x18191b);
+j=1;loop(2,box(pad,top+row*j,W-2*pad,1,0x191b1d);j+=1;);
+
+ok?(
+ i=1;
+ loop(6,
+   locate(i);v=gmem[b+i];
+   value(i,v);
+   strcpy(#name,i==1?"THR":i==2?"GAIN":i==3?"ATK":i==4?"REL":i==5?"RATIO":"MIX");
+   !embedded?strcpy(#name,i==1?"THRESHOLD  dB":i==2?"MAKE UP  dB":i==3?"ATTACK  ms":i==4?"RELEASE  s":i==5?"RATIO":"MIX");
+   textat(tx,cy-rdNominal*0.192,min(typeRow*0.308,colw*0.221),colw*0.487,0xdec497,#name);
+   dial(cx,cy,rad,v,(drag?drag:hot)==i);
+   textat(tx,cy+rdNominal*0.183,min(typeRow*0.396,colw*0.269),colw*0.50,0xfff1d9,#val);
+   i+=1;
+ );
+ !gmem[b+8]?(
+  box(0,H*0.44,W,H*0.12,0x242626);
+  textat(W/2,H/2,H*0.08,W*0.84,0xffbe6b,"BYPASSED");
+ );
+):(
+ textat(W/2,H*0.37,W*0.117,W*0.89,0xffefd8,"RUBY REMOTE");
+ textat(W/2,H*0.48,W*0.11,W*0.85,0xffb561,"NO LINK");
+ textat(W/2,H*0.6,W*0.095,W*0.87,0xb7b4af,"UADx SSL G");
+ textat(W/2,H*0.665,W*0.095,W*0.87,0xb7b4af,"NEXT SLOT");
+);
+
+
+(gfx_ext_flags&1) ? (
+ gmem[890000]=rubyFace;gmem[890001]=gfx_h;gmem[890002]=ok;gmem[890003]=b;
+);
+
+rubyWell?(
+ mouse_y=rwMouse;gfx_dest=-1;gfx_mode=0;gfx_a=1;
+ gfx_set(.112,.116,.119,1);gfx_rect(0,0,gfx_w,gfx_h);
+ gfx_blit(101,1,0,0,0,rubyFace,rwH,0,rwY,rubyFace,rwOut);
+);

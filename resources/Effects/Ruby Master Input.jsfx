@@ -1,0 +1,801 @@
+desc:Ruby Master Input
+options:no_meter
+options:gmem=RubyBPhase
+options:gfx_hz=120
+slider1:0<-18,18,0.1>-Trim (dB)
+slider2:0<0,100,1>-Valve (%)
+slider3:100<0,140,1>-Width (%)
+slider4:0<-12,12,0.1>-Output (dB)
+slider5:0<0,180,1>-Mono bass (Hz)
+slider6:0<0,1,1{Off,On}>-Clip
+slider7:0<-24,0,0.1>-Clip threshold (dBFS)
+slider8:0<-24,0,0.1>-Clip extension (dB below -24)
+slider9:2<0,2,1{Decapitate (Hard),Ignite (Medium),Ember (Soft)}>-Clip knee
+slider10:0<0,1,1{Off,On}>-Clip Auto Gain
+slider11:0<0,1,1{Normal,Swap}>-Flip
+@init
+gfx_ext_retina=1; gfx_ext_flags=256;
+function gain(x)(exp(x*.11512925465););
+function warm(x) local(v)(v=max(-6,min(6,x));2/(1+exp(-2*v))-1;);
+a=gain(slider1); b=slider2*.01; c=slider3*.01; d=gain(slider4);
+k=1-exp(-1/(.014*srate)); pole=exp(-2*$pi*6/srate);
+slew=1-exp(-1/(srate*.012));
+barFall=exp(-1/(srate*.180));
+grPeriod=max(1,floor(srate*.03));
+matchTrim=1;
+trimSmooth=1-exp(-1/(srate*.19));
+matchSense=1-exp(-1/(srate*.36));
+quickSense=1-exp(-1/(srate*.045));
+trimDown=1-exp(-1/(srate*.06));
+function clipGlide(v,t) (abs(v-t)<.000000001?t:v+(t-v)*slew;);
+// Four phases, 65-tap Blackman-windowed sinc. Filter only the nonlinear difference.
+pdc_bot_ch=0;pdc_top_ch=2;pdc_delay=32;
+ci=0;loop(65,
+ ct=(ci-32)*.25;
+ 500[ci]=(ci==32?1:sin($pi*ct)/($pi*ct))*(.42-.5*cos(2*$pi*ci/64)+.08*cos(4*$pi*ci/64));
+ ci+=1;
+);
+function processClip(x,buf) local(ph,j,v,mag,y,adr,res,out,hardY,litY,dcSlot,litInput,litNorm,grit,edge,glow,wetOut,velvet,body) (
+ buf[cp]=x;
+ out=buf[(cp-16)&31];
+ wet>0?(
+  ph=0;loop(4,
+   // Every fourth sinc tap is zero except the centre. Skip the zero phase MACs.
+   ph==0 ? v=buf[(cp-8)&31] : (
+    v=
+    buf[(cp-0)&31]*500[0+ph]+
+    buf[(cp-1)&31]*500[4+ph]+
+    buf[(cp-2)&31]*500[8+ph]+
+    buf[(cp-3)&31]*500[12+ph]+
+    buf[(cp-4)&31]*500[16+ph]+
+    buf[(cp-5)&31]*500[20+ph]+
+    buf[(cp-6)&31]*500[24+ph]+
+    buf[(cp-7)&31]*500[28+ph]+
+    buf[(cp-8)&31]*500[32+ph]+
+    buf[(cp-9)&31]*500[36+ph]+
+    buf[(cp-10)&31]*500[40+ph]+
+    buf[(cp-11)&31]*500[44+ph]+
+    buf[(cp-12)&31]*500[48+ph]+
+    buf[(cp-13)&31]*500[52+ph]+
+    buf[(cp-14)&31]*500[56+ph]+
+    buf[(cp-15)&31]*500[60+ph];
+   );
+   mag=abs(v);inPeak=max(inPeak,mag);
+   // Decapitate: exact discontinuity in slope, no soft knee or detector.
+   hardY=min(limit,max(-limit,v));
+   y=hardY;
+   igniteMix>0 || emberMix>0 ? (
+
+     igniteMix>0?(
+       // Ignite: drive a band-limited parallel path. Keep sub energy out of it.
+       buf[161]+=tiltRate*(v-buf[161]);
+       edge=v-buf[161];
+       buf[163]+=biteRate*(edge-buf[163]);
+       grit=buf[163]*5/limit;
+       grit=grit/sqrt(1+grit*grit);
+       buf[164]+=airRate*(grit-buf[164]);
+       // Blend a restrained parallel mid push, mostly on attacks.
+       litInput=v*(1-.15*fireDrive)+limit*.24*fireDrive*buf[164];
+       litNorm=litInput/limit;
+       // Eighth-order soft ceiling: roughly 0.75 dB at unity drive.
+       litY=litInput/sqrt(sqrt(sqrt(1+sqr(sqr(sqr(litNorm))))));
+       y+=igniteMix*(litY-hardY);
+     );
+     emberMix>0?(
+       // Ember: concentrate the even harmonic in the body, keep the top open.
+       buf[166]+=bodyRate*(v-buf[166]);
+       body=buf[166]*emberGain/limit;
+       glow=body*body/(1+body*body);
+       glow*=-.27*limit*glowFocus;
+       dcSlot=buf+160;
+       velvet=v*emberGain+glow;
+       velvet=velvet/sqrt(1+sqr(velvet/limit));
+       // Remove only DC introduced by the asymmetric contribution.
+       body=v*emberGain;
+       dcSlot[0]+=dcRate*(velvet-body/sqrt(1+sqr(body/limit))-dcSlot[0]);
+       velvet-=dcSlot[0];
+       buf[162]+=velvetRate*(velvet-buf[162]);
+       buf[165]+=silkRate*(buf[162]-buf[165]);
+       velvet+=absorb*(buf[165]-velvet);
+       y+=emberMix*(velvet-hardY);
+     );
+   );
+   // Compare the input peak with the actual shaped peak in short stereo windows.
+   outPeak=max(outPeak,abs(y));
+   adr=buf+32;
+   adr[(cp*4+ph)&127]=y-v;
+   ph+=1;
+  );
+  // Symmetric 65-tap reconstruction, paired about tap 32.
+  j=cp*4;
+  res=adr[(j-32)&127]+
+    500[1]*(adr[(j-1)&127]+adr[(j-63)&127])+
+    500[2]*(adr[(j-2)&127]+adr[(j-62)&127])+
+    500[3]*(adr[(j-3)&127]+adr[(j-61)&127])+
+    500[5]*(adr[(j-5)&127]+adr[(j-59)&127])+
+    500[6]*(adr[(j-6)&127]+adr[(j-58)&127])+
+    500[7]*(adr[(j-7)&127]+adr[(j-57)&127])+
+    500[9]*(adr[(j-9)&127]+adr[(j-55)&127])+
+    500[10]*(adr[(j-10)&127]+adr[(j-54)&127])+
+    500[11]*(adr[(j-11)&127]+adr[(j-53)&127])+
+    500[13]*(adr[(j-13)&127]+adr[(j-51)&127])+
+    500[14]*(adr[(j-14)&127]+adr[(j-50)&127])+
+    500[15]*(adr[(j-15)&127]+adr[(j-49)&127])+
+    500[17]*(adr[(j-17)&127]+adr[(j-47)&127])+
+    500[18]*(adr[(j-18)&127]+adr[(j-46)&127])+
+    500[19]*(adr[(j-19)&127]+adr[(j-45)&127])+
+    500[21]*(adr[(j-21)&127]+adr[(j-43)&127])+
+    500[22]*(adr[(j-22)&127]+adr[(j-42)&127])+
+    500[23]*(adr[(j-23)&127]+adr[(j-41)&127])+
+    500[25]*(adr[(j-25)&127]+adr[(j-39)&127])+
+    500[26]*(adr[(j-26)&127]+adr[(j-38)&127])+
+    500[27]*(adr[(j-27)&127]+adr[(j-37)&127])+
+    500[29]*(adr[(j-29)&127]+adr[(j-35)&127])+
+    500[30]*(adr[(j-30)&127]+adr[(j-34)&127])+
+    500[31]*(adr[(j-31)&127]+adr[(j-33)&127]);
+  // Reconstruction may ring past the threshold. Bound the wet samples only.
+  wetOut=out+res*.25;
+  guardPeak=max(guardPeak,abs(wetOut));
+  out+=(wetOut-out)*wet;
+ ):(
+  memset(buf+160,0,7);adr=buf+32;memset(adr+cp*4,0,4);
+ );
+ out;
+);
+@block
+avg=1-exp(-1/(srate*.25));
+
+lf=1-exp(-2*$pi*max(1,slider5)/srate);aa=gain(slider1);bb=slider2*.01;cc=slider3*.01;dd=gain(slider4);
+limitT=10^((slider7+slider8)/20);
+igniteT=slider9>=.5 && slider9<1.5;
+emberT=slider9>=1.5;
+fieldRate=1-exp(-1/(.004*srate));
+bodyRate=1-exp(-2*$pi*850/(4*srate));
+dcRate=1-exp(-2*$pi*6/(4*srate));
+velvetRate=1-exp(-2*$pi*2400/(4*srate));
+silkRate=1-exp(-2*$pi*6500/(4*srate));
+tiltRate=1-exp(-2*$pi*185/(4*srate));
+biteRate=1-exp(-2*$pi*3250/(4*srate));
+airRate=1-exp(-2*$pi*5950/(4*srate));
+fireFall=exp(-1/(srate*.065));
+fireRise=1-exp(-1/(srate*.00065));
+fireRelax=1-exp(-1/(srate*.009));
+fastUp=1-exp(-1/(srate*.00042));
+fastDown=1-exp(-1/(srate*.034));
+slowUp=1-exp(-1/(srate*.011));
+slowDown=1-exp(-1/(srate*.145));
+!started?(swapMix=slider11;igniteMix=igniteT;emberMix=emberT;limit=limitT;wet=slider6;);
+started=1;
+@sample
+
+a+=k*(aa-a);b+=k*(bb-b);c+=k*(cc-c);d+=k*(dd-d);
+swapMix=clipGlide(swapMix,slider11);change=(spl1-spl0)*swapMix;spl0+=change;spl1-=change;
+m=.5*(spl0+spl1);s=.5*(spl0-spl1)*c;
+lows+=lf*(s-lows); blend+=k*((slider5>0)-blend);s-=lows*blend;
+l=(m+s)*a;r=(m-s)*a;
+b>.000001 ? (
+ drv=1+b*4; bias=.18;
+ vl=(warm(l*drv+bias)-.178080868)/(.968287*drv)-l;
+ vr=(warm(r*drv+bias)-.178080868)/(.968287*drv)-r;
+ dl=pole*dl+(1-pole)*vl;dr=pole*dr+(1-pole)*vr;
+ l+=(vl-dl)*b;r+=(vr-dr)*b;
+);
+
+ll+=avg*(l*l-ll);rrPower+=avg*(r*r-rrPower);lr+=avg*(l*r-lr);
+scopeOn ? (
+  gmem[16+scopeHead]=r-l; gmem[16400+scopeHead]=l+r;
+  scopeHead=(scopeHead+1)&16383;
+);
+listen=time_precise()-stamp<.16?audition:0;
+mon+=k*((listen==1)-mon);diff+=k*((listen==2)-diff);
+spl0=d*(l-mon*.5*(l-r)-diff*.5*(l+r));spl1=d*(r+mon*.5*(l-r)-diff*.5*(l+r));
+wet=clipGlide(wet,slider6);limit=clipGlide(limit,limitT);
+igniteMix=clipGlide(igniteMix,igniteT);emberMix=clipGlide(emberMix,emberT);
+emberMix==0?(700[166]=900[166]=700[165]=900[165]=700[162]=900[162]=700[160]=900[160]=0;);
+igniteMix==0?(700[164]=900[164]=700[163]=900[163]=700[161]=900[161]=0;);
+(emberMix>0 || igniteMix>0) && wet>0?(
+  push=max(abs(spl0),abs(spl1))/limit;
+  pressure=min(1,max(0,(push-.13)/.86));
+  snap+=(pressure-snap)*(pressure>snap?fastUp:fastDown);
+  sag+=(snap-sag)*(snap>sag?slowUp:slowDown);
+  // Separate stereo peak envelope for Ignite. Scale colour with actual
+  // peak drive, independent of Ember's early pressure response.
+  firePeak=max(push,firePeak*fireFall);
+  fireX=min(1,max(0,(firePeak-.94)/1.06));
+  fireTarget=fireX*fireX*(3-2*fireX);
+  fireDrive+=(fireTarget-fireDrive)*(fireTarget>fireDrive?fireRise:fireRelax);
+  // Keep the asymmetric colour out of pure side information.
+  fieldMid+=fieldRate*(sqr(spl0+spl1)-fieldMid);
+  fieldSum+=fieldRate*(2*(sqr(spl0)+sqr(spl1))-fieldSum);
+  glowFocus=min(1,1.7*fieldMid/(fieldSum+.000000000000000001));
+  absorb=min(.26,.08*snap+.22*sag);
+  emberGain=(1+.13*snap)/(1+.18*sag);
+): (fieldMid=fieldSum=snap=sag=firePeak=fireDrive=absorb=0;emberGain=1;);
+inPeak=0;outPeak=0;grNow=1;guardPeak=0;
+// Same 32 samples as the FIR and reconstruction guard. Compare after bus processing.
+refPower=1400[cp];
+1400[cp]=spl0*spl0+spl1*spl1;
+spl0=processClip(spl0,700);spl1=processClip(spl1,900);cp=(cp+1)&31;
+// Stereo-linked reconstruction safety. Every overshoot is included in
+// all 17 maxima surrounding its delayed sample. Average in gain space.
+1200[cp]=spl0;1240[cp]=spl1;
+1280[cp]=guardPeak>limit?wet*(1-limit/guardPeak):0;
+guardLoss=0;gi=0;
+(1280[cp]>0||guardTail>0)?(
+1280[cp]>0?guardTail=33:guardTail-=1;
+loop(17,guardLoss=max(guardLoss,1280[(cp-gi)&31]);gi+=1;);
+1320[cp]=guardLoss;
+gs=0;gi=0;loop(17,gs+=1320[(cp-gi)&31];gi+=1;);
+gg=1-gs/17;
+):(gg=1;1320[cp]=0;);
+spl0=1200[(cp-16)&31]*gg;spl1=1240[(cp-16)&31]*gg;
+// Stereo energy matching after the clipper. GR shows the cut before makeup.
+wet>0 ? (
+ // Discard stale loud history when a much quieter passage takes over.
+ shortIn+=quickSense*(refPower-shortIn);
+ shortOut+=quickSense*(spl0*spl0+spl1*spl1-shortOut);
+ shortIn<.24*matchIn ? (matchIn=shortIn;matchOut=shortOut;);
+ matchIn+=matchSense*(refPower-matchIn);
+ matchOut+=matchSense*(spl0*spl0+spl1*spl1-matchOut);
+) : (shortIn=shortOut=matchIn=matchOut=0;);
+matchAim=1;
+slider10 && slider6 && matchIn>.00000001 ? (
+ matchAim=min(1.995262315,max(.501187234,sqrt(matchIn/max(.000000000001,matchOut))));
+ shortIn<.6*matchIn ? matchAim=min(matchAim,max(1,sqrt(shortIn/max(.000000000001,shortOut))));
+);
+matchTrim+=((matchAim-matchTrim)*(slider10&&slider6?(matchAim<matchTrim?trimDown:trimSmooth):slew));
+abs(matchTrim-1)<.000000001 && matchAim==1 ? matchTrim=1;
+matchTrim!=1 ? (
+ // Limit positive makeup to available nominal digital headroom.
+ appliedTrim=1+wet*(min(matchTrim,1/limit)-1);
+ spl0*=appliedTrim;spl1*=appliedTrim;
+);
+guardPeak>limit?grNow=max(grNow,guardPeak/limit);
+wet>0?(
+  clipInput=max(clipInput,inPeak);clipOutput=max(clipOutput,outPeak);
+  clipCount+=1;
+  clipCount>=srate*.001?(
+    clipInput>.000001 && clipOutput>0?grNow=max(grNow,clipInput/clipOutput);
+    clipCount=clipInput=clipOutput=0;
+  );
+):(clipCount=clipInput=clipOutput=0;);
+// Audio-side peak latch across the UI frame, independent of display timing.
+frameAck!=frameMark?(framePeak=inPeak;frameRatio=grNow;frameMark=frameAck;):(
+ framePeak=max(framePeak,inPeak);frameRatio=max(frameRatio,grNow);
+);
+peak=max(inPeak,peak*barFall);
+
+// Ten 30 ms buckets retain secondary hits behind the loudest transient.
+!slider6?(
+ heldDb=peak=memory=grCount=grBin=grPast=0;
+ grDirty?(memset(1100,0,10);grDirty=0;);
+):(
+ grDirty=1;
+ 1100[grBin]=max(1100[grBin],grNow);
+ grCount+=1;
+ grCount>=grPeriod?(
+  grCount=0;grBin=(grBin+1)%10;1100[grBin]=0;
+  grPast=1;grIndex=0;loop(10,grPast=max(grPast,1100[grIndex]);grIndex+=1;);
+  grFloor=20*log10(grPast);
+ );
+ heldDb=max(grPast>=1?grFloor:0,heldDb-36/srate);
+ grNow>1?heldDb=max(heldDb,20*log10(grNow));
+);
+@gfx 220 600
+function ink(col) (gfx_set(((col>>16)&255)/255,((col>>8)&255)/255,(col&255)/255,1););
+function disk(x,y,r,col) (ink(col);gfx_circle(x,y,r,1,1););
+function txt(x,y,sz,mx,col,str) local(tw,th) (
+ gfx_setfont(lowerFont?2:clipText?6:footerFont?5:1,lowerFont?"Arial Narrow":"Helvetica Neue",max(7,floor(sz)),'b');
+ gfx_measurestr(str,tw,th);
+ tw>mx?(gfx_setfont(lowerFont?4:clipText?7:3,lowerFont?"Arial Narrow":"Helvetica Neue",max(6,floor(sz*mx/tw)),'b');gfx_measurestr(str,tw,th););
+ ink(col);gfx_x=floor(x-tw*.5);gfx_y=floor(y-th*.5);gfx_drawstr(str);
+);
+function meterPos(db) (min(1,max(0,db < -12 ? (db+48)/60 : 1+db/30)););
+function meterDb(pos) (max(-48,pos<.6 ? pos*60-48 : (pos-1)*30););
+function thrSet(db,done) local(value,hi,loPart,mask) (
+ value=floor(10*max(-48,min(0,db))+.5)/10;
+ hi=max(-24,value);loPart=min(0,value+24);
+ mask=(hi!=slider7?64:0)|(loPart!=slider8?128:0);
+ slider7=hi;slider8=loPart;
+ thrMask=thrMask|mask;
+ mask?slider_automate(mask,0);
+ done?(thrMask?slider_automate(thrMask,1);thrMask=0;);
+);
+function panel(x,y,w,h,c) (ink(c);gfx_rect(x,y,w,h););
+
+function col(n)(gfx_set(((n>>16)&255)/255,((n>>8)&255)/255,(n&255)/255,1););
+function label(x,y,v,c,f) local(t,u)(col(c);gfx_setfont(1,"Helvetica Neue",f,'b');gfx_measurestr(v,t,u);gfx_x=x-t/2;gfx_y=y-u/2;gfx_drawstr(v););
+// The well has a fixed face even while REAPER widens its scroll thumb.
+rubyFace=gfx_w;
+(gfx_ext_flags&1)?(
+ rubyNominal=110;
+ rubyTarget=rubyNominal*floor(.5+2*gfx_w/rubyNominal)/2;
+ gfx_w>=rubyTarget&&gfx_w<=rubyTarget*1.065?rubyFace=rubyTarget;
+ gfx_w>rubyFace?(gfx_set(.083,.085,.087,1);gfx_rect(rubyFace,0,gfx_w-rubyFace,gfx_h););
+);
+rubyWell=(gfx_ext_flags&1)&&rubyFace>0;
+rubyWell?(
+ rwK=rubyFace/rubyNominal;
+ rwH=floor(140*rwK+.5);rwY=floor(7*rwK+.5);rwOut=floor(140*rwK+.5);
+ gfx_getimgdim(101,rwA,rwB);
+ rwA!=rubyFace||rwB!=gfx_h?gfx_setimgdim(101,rubyFace,gfx_h);
+ gfx_dest=101;gfx_set(.112,.116,.119,1);gfx_rect(0,0,rubyFace,gfx_h);
+ rwMouse=mouse_y;mouse_y=(rwMouse-rwY)*rwH/rwOut;
+);
+
+panelHeight=(gfx_ext_flags&1)?min(gfx_h,floor(rubyFace*140/110+.5)):gfx_h;
+offset=floor(rubyFace*68/110*.28);bodyMouse=mouse_y-offset;
+!scopeBoot?(scopeOn=gmem[4]&&time_precise()-gmem[0]<1;scopeBoot=1;);
+scopeOver=mouse_x>=0&&mouse_x<rubyFace&&mouse_y>=0&&mouse_y<panelHeight;
+scopeHot=scopeOver&&mouse_y>=offset+(panelHeight-offset)*.87;
+eggHover=scopeOn&&scopeOver&&mouse_y<panelHeight*.142?(mouse_x<rubyFace*.2?1:mouse_x>rubyFace*.8?2:0):0;
+eggHover&&(mouse_cap&1)&&!prev?(egg=egg==eggHover?0:eggHover;);
+scopeClick=!eggHover&&(mouse_cap&1)&&!prev&&scopeOver&&!menuOpen&&!menuHeld&&!grab&&!pressClip&&(scopeOn||scopeHot);
+scopeClick?(
+ scopeOn=!scopeOn;scopeGain=0;egg=0;
+ audition=0;wasdown=1;prev=1;
+);
+gmem[5]=egg;gmem[4]=scopeOn;gmem[0]=time_precise();
+!scopeOn?(
+gfx_getimgdim(11,bwi,bhi);bwi!=rubyFace||bhi!=panelHeight-offset?gfx_setimgdim(11,rubyFace,panelHeight-offset);
+gfx_dest=11;
+w=rubyFace;h=panelHeight-offset;sz=min(w/130,h/146);
+col(0x232121);gfx_rect(0,0,w,h);
+col(0x705440);gfx_rect(w*.5,h*.025,1,h*.62);gfx_rect(w*.045,h*.337,w*.91,1);
+wheelTarget=0;onDial=0;i=1;loop(4,
+ x=w*(.25+.5*((i-1)%2));y=h*(.169+.337*floor((i-1)/2));
+ lo=i==1?-18:i==4?-12:0;hi=i==1?18:i==4?12:i==2?100:140;
+ hot=!menuOpen&&!menuHeld&&!pressClip&&abs(mouse_x-x)<w*.246&&abs(bodyMouse-y)<.165*h;
+ hot?(onDial=1;wheelTarget=i;); hot&&mouse_cap&1&&!prev? (grab=i;sy=bodyMouse;sv=slider(i););
+ (grab==i||(hot&&mouse_wheel!=0))?(
+ z=grab==i?sv+(sy-bodyMouse)*(hi-lo)/max(100,h):slider(i)+sign(mouse_wheel)*(i==1||i==4?.2:1);
+ slider(i)=max(lo,min(hi,z));slider_automate(2^(i-1)); mouse_wheel=0;
+ );
+ a0=(slider(i)-lo)/(hi-lo)*4.65-2.325;
+ xk=x-w*.118; rr=sz*12.35;
+ j=0;loop(11,ang=j*.465-2.325;col(0xa08c72);gfx_circle(xk+sin(ang)*rr*1.18,y-cos(ang)*rr*1.18,.7*sz,1,1);j+=1;);
+ col(0x090808);gfx_circle(xk,y+sz,rr,1,1);
+ col(0x615951);gfx_circle(xk,y,rr*.96,1,1);
+ col(i==2?0xb44431:0xe8d1ae);gfx_circle(xk,y-sz,rr*.80,1,1);
+ col(i==2?0xffe3b9:0x292222);gfx_line(xk,y,xk+sin(a0)*rr*.82,y-cos(a0)*rr*.82,1);
+ txt(x+w*.121,y-8*sz,10.8*sz,w*.242,hot?0xff9847:0xdfaf74,i==1?"TRIM":i==2?"VALVE":i==3?"WIDTH":"OUT");
+ sprintf(#val,(i==1||i==4)?"%+.1f":"%.0f%%",slider(i));txt(x+w*.121,y+7*sz,13.6*sz,w*.242,0xffefd4,#val);
+ i+=1;
+);
+hot=!menuOpen&&!menuHeld&&!pressClip&&bodyMouse>h*.68&&bodyMouse<h*.86&&mouse_x>=0&&mouse_x<w*.47;
+hot?wheelTarget=5;hot&&mouse_cap&1&&!prev?(grab=5;sy=bodyMouse;sv=slider5;);
+(grab==5||(hot&&mouse_wheel!=0))?(
+ slider5=floor(.5+max(0,min(180,grab==5?sv+(sy-bodyMouse)*180/h:slider5+sign(mouse_wheel)*5)));slider_automate(16);mouse_wheel=0;
+);
+col(0x131414);gfx_rect(0,.674*h,w,h*.326);
+label(w*.144,h*.772,"MONO LF",0xe2bd83,8*sz);
+slider5?sprintf(#bass,"%d Hz",slider5):strcpy(#bass,"OFF");
+label(w*.35,h*.772,#bass,0xffe8bc,10*sz);
+audition=0;stamp=time_precise();u=1;loop(2,
+ bx=w*(.476+.257*(u-1));hov=!menuOpen&&!menuHeld&&!pressClip&&mouse_x>=bx&&mouse_x<bx+.24*w&&bodyMouse>h*.68&&bodyMouse<h*.86;
+ hov&&(mouse_cap&1)&&!grab?audition=u;
+ col(audition==u?0xf0b756:0x3a3a39);gfx_rect(bx,.705*h,w*.23,h*.135);
+ label(bx+.115*w,h*.77,u==1?"MONO":"SIDE",audition==u?0x151516:0xf5e6c8,8.3*sz);u+=1;);
+// Keep the measurement independent of the display's two damped stages.
+meterDT=max(.001,min(.08,stamp-lastCorr));lastCorr=stamp;
+corrValid=min(ll,rrPower)>.0000000003;
+corrTarget=corrValid?max(-1,min(1,lr/sqrt(max(.00000000000000000001,ll*rrPower)))):0;
+corrTau=corrTarget<-.035&&corrTarget<corrShow?.034:.069;
+corrAlpha=1-exp(-meterDT/corrTau);
+corrBall+=(corrTarget-corrBall)*corrAlpha;
+corrShow+=(corrBall-corrShow)*corrAlpha;
+corrLum+=(corrValid-corrLum)*(1-exp(-meterDT/.078));
+corrGlow+=(corrShow-corrGlow)*(1-exp(-meterDT/.117));
+corrY=floor(h*.921);
+corrX=floor(w*.5);
+corrSpan=floor(w*.348);
+corrLeft=corrX-corrSpan;
+corrRight=corrX+corrSpan;
+corrUnit=w/110;
+corrPos=corrX+corrShow*corrSpan;
+corrHalf=max(3,floor(corrUnit*4.9));
+label(w*.066,corrY,"−1",0xda967d,8.8*sz);label(w*.932,corrY,"+1",0xe6d5b3,8.8*sz);
+col(0x393735);gfx_rect(corrLeft-4,corrY-corrHalf-2,corrSpan*2+8,2*corrHalf+5);
+col(0x070808);gfx_rect(corrLeft-3,corrY-corrHalf-1,corrSpan*2+6,corrHalf*2+3);
+corrIdx=-10;loop(21,
+  corrMark=corrX+floor(corrSpan*corrIdx*.1+.5);
+  corrLen=corrIdx%5==0?corrHalf*.74:corrHalf*.36;
+  col(corrIdx<0?0x794131:0x665840);
+  gfx_rect(corrMark,corrY-corrLen,1,corrLen*2+1);
+  corrIdx+=1;
+);
+col(0xc6bba4);gfx_rect(corrX,corrY-corrHalf,1,corrHalf*2+1);
+corrHeat=max(0,min(1,.5-corrShow*14));
+corrLum>.004?(
+ gfx_mode=1;
+ corrIdx=max(corrLeft-2,floor(min(corrPos,corrX+corrGlow*corrSpan)-10*corrUnit));
+ corrStop=min(corrRight+2,ceil(max(corrPos,corrX+corrGlow*corrSpan)+10*corrUnit));
+ loop(corrStop-corrIdx+1,
+  corrDist=abs(corrIdx-corrPos)/corrUnit;
+  corrHalo=.54*exp(-corrDist*.64)+.14*exp(-abs(corrIdx-corrX-corrGlow*corrSpan)/(2.6*corrUnit));
+  gfx_set(1,.57-.38*corrHeat,.18-.11*corrHeat,corrLum*corrHalo);
+  gfx_rect(corrIdx,corrY-corrHalf*.78,1,corrHalf*1.56);
+  gfx_set(1,.85-.57*corrHeat,.47-.33*corrHeat,corrLum*max(0,min(1,(1.05-corrDist)*corrUnit)));
+  gfx_rect(corrIdx,corrY-corrHalf,1,corrHalf*2+1);
+  corrIdx+=1;
+ );
+ gfx_mode=0;gfx_a=1;
+);
+gfx_dest=rubyWell?101:-1;gfx_a=1;gfx_blit(11,1,0,0,0,w,h,0,offset,w,h);
+fullWidth=rubyFace;w=floor(fullWidth*68/110);h=panelHeight;rdFH=offset;
+panel(0,0,fullWidth,offset,0x141414);
+foot=footY=0;pitch=h*.5;
+onDial=onDial||hot||(bodyMouse>=h*.68&&bodyMouse<h*.86);hot=grab;drag=grab;button=0;embedded=0;
+meterEnd=fullWidth-w*.043;meterStart=floor(w*.64);
+clipHot=mouse_x>=w*.375&&mouse_x<fullWidth-w*.02&&mouse_y>=foot&&mouse_y<offset;
+ clockNow=time_precise();
+ menuRowH=max(1,floor(pitch*.30));
+ menuTop=offset;
+ menuHover=mouse_x>=0 && mouse_x<fullWidth && mouse_y>=menuTop && mouse_y<menuTop+3*menuRowH ? floor((mouse_y-menuTop)/menuRowH) : -1;
+ embedded ? gfx_ext_flags=(menuOpen||hot||drag||button||clipHot||wasdown) ? (gfx_ext_flags&(-513)) : (gfx_ext_flags|512);
+ !(mouse_cap&3)?menuHeld=0;
+ menuKey=(mouse_cap&2)||((mouse_cap&9)==9 && !wasdown);
+ clipHot && menuKey && !menuHeld && !pressClip && !drag ? (
+   menuOpen=!menuOpen;menuHeld=1;tipStart=0;menuAway=0;
+ );
+ menuOpen ? (
+   mouse_x<0 || mouse_y<0 || mouse_x>=fullWidth || mouse_y>=H ? (
+     menuAway==0?menuAway=clockNow;
+     clockNow-menuAway>.55?menuOpen=0;
+   ):menuAway=0;
+   !menuHeld && (mouse_cap&3) ? (
+     (mouse_cap&1) && menuHover>=0 && menuHover!=slider9 ? (
+       slider9=menuHover;slider_automate(256,1);
+     );
+     menuOpen=0;menuHeld=1;
+   );
+   hot=0;button=0;clipHot=0;mouse_wheel=0;tipStart=0;
+ );
+ down=(mouse_cap&1)&&!menuHeld;
+ clipHot&&!down&&!mouse_wheel?(tipStart==0?tipStart=clockNow;):tipStart=0;
+ matchHot=slider6&&clipHot&&mouse_x<meterStart-1;
+ matchHot&&down&&!wasdown?(slider10=1-slider10;slider_automate(512,1););
+ clipHot&&!matchHot&&down&&!wasdown?(pressClip=1;clipReset=(mouse_cap&16)!=0;startX=mouse_x;startDb=slider7+slider8;moving=0;);
+ pressClip&&down&&(moving||abs(mouse_x-startX)>max(2,W*.018))?(
+  moving=1;
+  ratioX=meterPos(startDb)+(mouse_x-startX)/((meterEnd-meterStart)*(mouse_cap&8?6:1));
+  thrSet(meterDb(max(0,min(1,ratioX))),0);
+ );
+ pressClip&&!down?(
+  moving?thrSet(slider7+slider8,1):clipHot?(
+   clipReset?thrSet(0,1):(slider6=1-slider6;slider_automate(32,1););
+  );
+  pressClip=0;moving=0;
+ );
+ clipHot&&mouse_wheel&&!pressClip?(thrSet(slider7+slider8+sign(mouse_wheel)*(mouse_cap&8?.1:.5),1);mouse_wheel=0;);
+
+dt=min(.07,max(.001,clockNow-uiTime));uiTime=clockNow;
+footerFont=1;panel(0,foot,w,rdFH,0x141414);
+flipHot=mouse_x>=0&&mouse_x<w*.36&&mouse_y>=0&&mouse_y<offset;
+flipHot&&down&&!wasdown&&!drag?(slider11=1-slider11;slider_automate(1024,1););
+panel(w*.018,foot+rdFH*.1,w*.34,rdFH*.8,slider11?0xffb151:flipHot?0x464647:0x2c2d30);
+txt(w*.188,rdFH*.5,min(rdFH*.61,w*.11),w*.286,slider11?0x311810:0xffebcf,"FLIP");
+ topY=floor(foot+(rdFH)*.1);bh=floor((rdFH)*.8);
+ bx=floor(W*.375);bw=floor(fullWidth-W*.02)-bx;
+ panel(bx,topY,bw,bh,clipHot?0x47494c:0x2c2d30);
+ rawFrame=framePeak;liveCut=20*log10(max(1,frameRatio));shownIn=max(rawFrame,peak);shownGR=heldDb;
+  barTarget=meterPos(20*log10(max(shownIn,.000001)));
+  barVisual+=(barTarget-barVisual)*(1-exp(-dt*(barTarget>barVisual?75:18)));
+  !slider6?(barVisual=0;burnScale=0;);
+ frameAck+=1;
+ slider6?(
+  // Bound text, blade and all particles to the CLIP button.
+  clipLeft=bx;clipTop=topY;clipDest=gfx_dest;clipMode=gfx_mode;
+  gfx_getimgdim(13,clipIW,clipIH);
+  clipIW!=bw||clipIH!=bh ? gfx_setimgdim(13,max(1,bw),max(1,bh));
+  gfx_dest=13;gfx_mode=0;bx=topY=0;clipText=1;
+  mx=meterStart;mw=floor(meterEnd)-mx;mx-=clipLeft;my=topY+floor(bh*.191);mh=max(3,floor(bh*.618));
+  blade=floor(mw*meterPos(slider7+slider8)+.5);
+  litW=floor(mw*barVisual+.5);
+  // Track the raw frame maximum, independent of the amber envelope.
+  hitClip=rawFrame>10^((slider7+slider8)/20);
+
+  burnNow=hitClip?min(mw,max(blade+1.5,mw*meterPos(20*log10(max(rawFrame,.000001))))):blade;
+  // Threshold edits move the emitter without restarting its clock or particles.
+  burnReset=burnScale!=mw || lastStyle!=slider9;lastStyle=slider9;
+  burnScale=mw;
+  burnDt=max(.001,clockNow-burnTime);burnTime=clockNow;
+  panel(bx,topY,bw,bh,clipHot?0xffbe65:0xa77642);
+  panel(bx+1,topY+1,bw-2,bh-2,0x251e18);
+  panel(bx+1,topY+1,mx-bx-4,bh-2,slider10?(matchHot?0xffd994:0xffbe65):(matchHot?0x79512c:0x50351e));
+  sprintf(#cut,"%.1f",shownGR);
+  txt((bx+mx-3)*.5,topY+bh*.49,min((rdFH)*.65,W*.12),mx-bx-5,slider10?0x281709:0xffda92,#cut);
+  panel(mx-1,my-1,mw+2,mh+2,0x100e0d);
+  panel(mx,my,mw,mh,0x392d21);
+  panel(mx,my,min(litW,blade),mh,0xe69939);
+  panel(mx,my,min(litW,blade),max(1,mh*.30),0xffca6a);
+  // Flame front and independent ballistic fragments, confined to the cut side.
+  // A soft shoulder can shave peaks before they reach the nominal blade.
+  slider9>=.5?(
+    hitClip=liveCut>.12;
+    burnNow=hitClip?min(mw,max(blade+1.5,blade+mw*liveCut/30)):blade;
+  );
+  fireRoom=mw-blade;
+  clipEmitterX=mx+blade;
+  roomUnit=min(1,fireRoom/max(1,mh*1.45));
+  roomSpan=max(0,fireRoom-1.5);
+  // Compress the visual throw into the space available. Never move the blade.
+  driveReach=hitClip?max(0,burnNow-blade):0;
+  burnNow=blade+(hitClip?min(roomSpan,(.22+.78*(1-exp(-liveCut/5)))*roomSpan*.72+min(roomSpan,driveReach)*.28):0);
+  rimFlash=max(hitClip?min(1,.33+liveCut*.2):0,burnReset?0:rimFlash*exp(-burnDt/.13));
+  fireRoom>0?panel(clipEmitterX,my,fireRoom,mh,0x160d12);
+  slider9<.5 ? (
+  burnReset || burnDt>.8 ? (
+    memset(2000,0,384);fireSlot=0;fireLast=0;firePower=0;fireSpan=0;
+  );
+  fireOver=burnNow-blade;
+  rubySpray=1;
+  firePulse=hitClip && (fireLast<=0 || fireOver>fireLast+mw*.045);
+  fireLast=fireOver;
+  hitClip?(
+    firePower=1;
+    fireSpan=max(fireOver,fireSpan*exp(-burnDt*8));
+    firePulse || clockNow-fireSpawn>.046 ? (
+      fireSpawn=clockNow;
+      fireN=firePulse?floor(4+19*roomUnit):floor(1+4*roomUnit);
+      // A few long streaks lead the fan. Keep the rest near the blade.
+      rubySpray?(sprayKick=min(1,sqrt(liveCut/8));sprayIdx=0;sprayTilt=.24*rand(1)-.12;);
+      loop(fireN,
+        firePtr=2000+fireSlot*6;
+        firePtr[0]=clockNow;
+        firePtr[1]=.16+rand(1)*.27;
+        firePtr[2]=(.19+rand(1)*.62)*min(roomSpan,max(4,fireOver))/max(1,roomSpan);
+        firePtr[3]=rand(1)-.5;
+        firePtr[4]=rand(6.28);
+        firePtr[5]=.55+rand(1)*.45;
+        rubySpray?(
+          firePtr[1]=.195+rand(1)*.16;
+          firePtr[2]=(sprayIdx%4==0?.83+rand(1)*.16:.21+rand(1)*.57)*(.68+.32*sprayKick);
+          firePtr[3]=sprayTilt+(sprayIdx%4==0?-.38+rand(1)*.41:rand(1)-.54);
+          sprayIdx+=1;
+        );
+        fireSlot=(fireSlot+1)%64;
+      );
+    );
+  ):firePower*=exp(-burnDt*10);
+  fireRoom>2?(
+    firePower>.012?(
+      fireY=0;
+      loop(mh,
+        fy=(fireY+.5)/mh;
+        waveA=sin(17*fy+clockNow*16+sin(8*fy-clockNow*9));
+        waveB=sin(32*fy-clockNow*23+waveA);
+        fireLen=min(fireRoom,max(3,fireSpan*.62)*(.5+.21*waveA+.14*waveB+.12*sin(fy*7-clockNow*11))*sin(fy*$pi)^.38);
+        fireLen>1?(
+          gfx_gradrect(clipEmitterX,my+fireY,fireLen,1,.95,.085,.08,.95*firePower,-.48/fireLen,-.05/fireLen,.01/fireLen,-.63*firePower/fireLen);
+          gfx_set(.99,.18,.12,.64*firePower);
+          gfx_rect(clipEmitterX,my+fireY,max(1,floor(fireLen*.30)),1);
+        );
+        fireY+=1;
+      );
+    );
+    firePtr=2000;
+    loop(64,
+      firePtr[0]>0?(
+        ageF=(clockNow-firePtr[0])/firePtr[1];
+        ageF>=1?firePtr[0]=0:(
+          travelF=1-(1-ageF)^3;
+          dustX=1+firePtr[2]*roomSpan*travelF;
+          dustY=mh*(.36+firePtr[3]*(.22+.48*travelF)+.34*travelF+.56*ageF*ageF+.035*sin(firePtr[4]+ageF*7));
+          rubySpray?(
+            // Ballistic motion with a common origin and delayed gravity.
+            travelF=ageF*(1.8-.8*ageF);
+            dustX=1+firePtr[2]*roomSpan*travelF;
+            dustY=mh*(.48+firePtr[3]*1.58*ageF+.55*ageF*ageF);
+          );
+          dustX<fireRoom-1 && dustY>=1 && dustY<mh-1?(
+            dustA=firePtr[5]*(1-ageF*ageF);
+            dustR=min(min(dustX,fireRoom-dustX),min(dustY,mh-dustY));
+            dropR=min(dustR,max(.55,mh*(.05+.10*(firePtr[5]>.85))*(.50+.50*roomUnit)*(1-.62*ageF)));
+            jetLen=min(dustX-1,mh*.31*(1-travelF));
+            gfx_set(.65,.008,.04,.91*dustA);
+            rubySpray?(
+              sprayTail=max(0,ageF-.105);
+              sprayBack=1+firePtr[2]*roomSpan*sprayTail*(1.8-.8*sprayTail);
+              sprayY=mh*(.48+firePtr[3]*1.58*sprayTail+.55*sprayTail*sprayTail);
+              gfx_set(.89,.014,.038,dustA*.91);
+              gfx_line(clipEmitterX+dustX,my+dustY,clipEmitterX+sprayBack,my+max(1,min(mh-1,sprayY)),1);
+            ):
+            gfx_line(clipEmitterX+dustX,my+dustY,clipEmitterX+dustX-jetLen,my+max(1,dustY-jetLen*(.42+.35*firePtr[3])),1);
+            gfx_circle(clipEmitterX+dustX,my+dustY,dropR,1,1);
+            gfx_set(.99,.025+.09*(1-ageF),.07,dustA);
+            gfx_circle(clipEmitterX+dustX,my+dustY-dropR*.24,dropR*.61,1,1);
+          );
+        );
+      );
+      firePtr+=6;
+    );
+  );
+  ) : (
+    // Ignite lifts smoke. Ember lifts from the blade and drifts along a shared draft.
+    burnReset || burnDt>.9 ? (
+      memset(3000,0,384);sparkHead=0;fuel=0;reach=0;lastCut=0;warmth=0;sparkStamp=0;
+    );
+    softView=slider9>=1.5;
+    strengthF=hitClip?min(1,sqrt(liveCut/9)):0;
+    pulseF=liveCut>lastCut+1;
+    lastCut=liveCut;
+    fuel=max(strengthF,fuel*exp(-burnDt/.235));
+
+    reach=max(burnNow-blade,reach*exp(-burnDt/.35));
+    warmth+=(fuel-warmth)*(1-exp(-burnDt/(fuel>warmth?.105:.48)));
+    softView?(
+      fuel>.07 && clockNow-sparkStamp>.33-.12*roomUnit-.10*warmth && fireRoom>3?(
+        sparkStamp=clockNow;
+        sp=3000+sparkHead*6;
+        sp[0]=clockNow;sp[1]=1.38+rand(1)*.98;
+        sp[2]=(.54+.44*rand(1))*(.68+.32*warmth);
+        sp[3]=rand(1);sp[4]=rand(6.28);sp[5]=.36+.64*fuel;
+        sparkHead=(sparkHead+1)%64;
+      );
+    ):hitClip && (pulseF||clockNow-sparkStamp>.053)?(
+      sparkStamp=clockNow;
+      loop(fireRoom<8?1:2,
+        sp=3000+sparkHead*6;
+        sp[0]=clockNow;sp[1]=.32+rand(1)*.52;
+        sp[2]=min(roomSpan,max(2,reach))*(.25+.69*rand(1))/max(1,roomSpan);
+        sp[3]=.26+.78*rand(1);sp[4]=rand(6.28);sp[5]=strengthF;
+        sparkHead=(sparkHead+1)%64;
+      );
+    );
+    fireRoom>2?(
+      sp=3000;
+      loop(64,
+        sp[0]>0?(
+          life=(clockNow-sp[0])/sp[1];
+          life>=1?sp[0]=0:(
+            softView?(
+              // The draft swells mid-flight, then lets the ember settle.
+              eddy=sin($pi*life);
+              breeze=sin(clockNow*3.6+sp[4]*.46);
+              drift=life*(1.45-.45*life)+eddy*(.045*breeze+.027*sin(sp[4]+life*8));
+              sx=1.1+max(0,fireRoom-2.5)*sp[2]*drift;
+              sy=mh*(.43+.39*sp[3]-.26*eddy+.095*life*life
+                     +eddy*(.075*sin(sp[4]+life*6)+.044*breeze));
+              sa=(.78+.22*sin(sp[4]+life*8))*(.53+.47*sp[5])*(1-life^2.6);
+            ):(
+              sx=1+sp[2]*roomSpan*(1-(1-life)^2)+sin(sp[4]+life*6)*life*mh*.1;
+              sy=mh*(.88-sp[3]*(life+.23));
+              sa=sqrt((1-life)*sp[5]);
+            );
+            sr=min(min(sx,fireRoom-sx),min(sy,mh-sy));
+            sr>.6?(
+              softView?(
+                gfx_set(.83,.15,.012,.23*sa);
+                gfx_circle(clipEmitterX+sx,my+sy,min(sr,mh*.18*(.42+.58*roomUnit)),1,1);
+                gfx_set(1,.34+.35*sa,.062+.16*sa,sa);
+                gfx_circle(clipEmitterX+sx,my+sy,min(sr,max(.56,mh*(.039+.041*sp[3]))),1,1);
+              ):(
+                gfx_set(.70,.64,.61,sa*.21);
+                gfx_circle(clipEmitterX+sx,my+sy,min(sr,mh*(.10+.20*life)),1,1);
+              );
+            );
+          );
+        );
+        sp+=6;
+      );
+      !softView && fuel>.02?(
+        fc=1;
+        loop(min(fireRoom-1,ceil(reach)+1),
+          fxp=(fc-.65)/max(2,reach);
+          flick=.73+.20*sin(16*fxp-clockNow*19+sin(clockNow*7))+.15*sin(29*fxp-clockNow*12);
+          fhgt=min(mh,max(1,ceil(mh*fuel*flick*sqrt(max(0,1-fxp)))));
+          gfx_gradrect(clipEmitterX+fc,my+mh-fhgt,1,fhgt,.9,.04,.004,.38*fuel,
+            0,0,0,0,.18/fhgt,.79/fhgt,.095/fhgt,.6*fuel/fhgt);
+          fc+=1;
+        );
+      );
+    );
+  );
+  tick=1;loop(11,
+   floor(mw*tick/12)<blade?(gfx_set(.08,.045,.02,.48);gfx_rect(mx+floor(mw*tick/12),my,1,mh);)
+   : slider9>=.5?(gfx_set(.045,.015,.024,.68);gfx_rect(mx+floor(mw*tick/12),my,1,mh););
+   tick+=1;
+  );
+  panel(mx+blade-1,my-2,max(2,W*.013),mh+4,0xfff7dc);
+  fireRoom<6 && rimFlash>.01?(
+    ink(slider9<.5?0xe83033:slider9<1.5?0xff791b:0xe4a350);
+    gfx_a=rimFlash*(1-fireRoom/6);
+    gfx_rect(mx+blade-1,my,max(2,fireRoom+1),mh);
+    gfx_a=1;
+  );
+  clipText=0;bx=clipLeft;topY=clipTop;mx+=bx;my+=topY;
+  gfx_dest=clipDest;gfx_mode=6;gfx_a=1;
+  gfx_blit(13,1,0,0,0,bw,bh,bx,topY,bw,bh);
+  gfx_mode=clipMode;
+  ):txt(bx+bw*.5,foot+(rdFH)*.5,min((rdFH)*.61,W*.11),W*.5,0xffebcf,"CLIP");
+ slider6&&!embedded&&tipStart&&clockNow-tipStart>.7&&clockNow-tipStart<2?(
+  matchHot?strcpy(#tip,slider10?"Auto Gain ON":"Auto Gain OFF"):sprintf(#tip,"%.1f dBFS",slider7+slider8);
+  panel(fullWidth*.5,offset,fullWidth*.49,pitch*.21,0x0c1319);
+  txt(fullWidth*.745,offset+pitch*.105,pitch*.132,fullWidth*.47,0xffebcf,#tip);
+ );
+ footerFont=0;w=fullWidth;
+menuOpen ? (
+  menuIdx=0;
+  loop(3,
+    menuY=menuTop+menuIdx*menuRowH;
+    menuActive=slider9==menuIdx;
+    menuColor=menuIdx==0?0xff5043:menuIdx==1?0xff913f:0xe3af70;
+    panel(0,menuY,W,menuRowH,0x0e1012);
+    panel(1,menuY+1,W-2,menuRowH-1,menuHover==menuIdx?0x414345:menuActive?0x322d27:0x1d2022);
+    ink(menuColor);gfx_circle(floor(W*.088),floor(menuY+menuRowH*.5),max(2,min(W*.027,menuRowH*.15)),menuActive,1);
+    menuActive?panel(1,menuY+1,max(1,floor(W*.019)),menuRowH-1,menuColor);
+    txt(W*.555,menuY+menuRowH*.51,min(W*.077,menuRowH*.42),W*.8,menuActive?0xffc171:0xffefda,menuIdx==0?"DECAPITATE":menuIdx==1?"IGNITE":"EMBER");
+    menuIdx+=1;
+  );
+);
+
+wasdown=down;
+gfx_ext_flags=(flipHot||onDial||hot||clipHot||menuOpen||pressClip||grab)?(gfx_ext_flags&(-513)):(gfx_ext_flags|512);
+prev=mouse_cap&1; !prev?grab=0;
+
+);
+scopeOn?(
+ mouse_wheel=0;audition=0;
+ sw=rubyFace;sh=panelHeight;xc=floor(sw*.5);yc=floor(sh*.478);
+ rad=floor(min(sw*.441,sh*.367));su=min(sw/110,sh/153);
+ panel(0,0,sw,sh,0x151615);
+ panel(2,2,sw-4,sh-4,0x100e0c);
+
+ disk(xc,yc+su,rad+4*su,0x080807);
+ disk(xc,yc,rad+3.5*su,0x49423a);
+ disk(xc,yc+.6*su,rad+3*su,0x292621);
+ disk(xc,yc,rad+2*su,0x040706);
+ disk(xc,yc,rad,0x160f0b);
+ si=0;loop(20,
+  gfx_set(.29,.143,.061,.027);gfx_circle(xc,yc,rad*(1-si*.045),1,1);si+=1;
+ );
+ gfx_set(.83,.65,.43,.36);
+ gfx_circle(xc,yc,rad*.5,0,1);gfx_circle(xc,yc,rad*.97,0,1);
+ si=0;loop(8,
+  gfx_set(.81,.68,.50,si%2?.31:.49);sa=si*$pi/4;
+  gfx_line(xc,yc,xc+rad*sin(sa),yc+rad*cos(sa),1);
+  si+=1;
+ );
+ gfx_set(.83,.65,.43,.44);si=0;loop(48,
+  sa=si*$pi/24;sr=rad*(si%3?.93:.88);
+  gfx_line(xc+sr*sin(sa),yc+sr*cos(sa),xc+rad*.97*sin(sa),yc+rad*.97*cos(sa),1);si+=1;
+ );
+ scopeTime=time_precise();scopeDT=min(.5,max(.001,scopeTime-scopeLast));scopeLast=scopeTime;
+ targetGain=min(120,.37/max(.00001,sqrt(2*(ll+rrPower))));
+ scopeGain<=0?scopeGain=targetGain:scopeGain+=(targetGain-scopeGain)*(1-exp(-scopeDT/(scopeGain>targetGain?.094:.48)));
+ gmem[1]=scopeHead;gmem[2]=scopeGain;gmem[3]=srate;
+ label(sw*.17,sh*.184,"L",0xe6b477,9*su);label(sw*.83,sh*.184,"R",0xe6b477,9*su);
+ txt(xc,sh*.074,9*su,sw*.62,egg?0xffba63:0xc8b796,egg==1?"RUBY CONSOLE":egg==2?"DONUT":"PHASE");
+ ex=floor(sw*.102);ey=floor(sh*.074);
+ disk(ex,ey,8*su,0x080707);disk(ex,ey,7*su,0x26221e);
+ col(egg==1?0xff4940:eggHover==1?0xe96653:0x964037);
+ gfx_triangle(ex-5*su,ey-su,ex+5*su,ey-su,ex,ey+4.5*su);
+ gfx_triangle(ex-5*su,ey-su,ex-3*su,ey-3.5*su,ex+3*su,ey-3.5*su,ex+5*su,ey-su);
+ col(egg==1?0xffdfb1:0xe48d76);gfx_line(ex-3*su,ey-3*su,ex+2*su,ey-3*su);
+ ex=sw-ex;
+ disk(ex,ey,8*su,0x080707);disk(ex,ey,7*su,0x26221e);
+ disk(ex,ey,5*su,egg==2?0xff9a35:eggHover==2?0xffdfad:0xb8a184);
+ disk(ex,ey,2.5*su,0x1a1612);
+ 
+ scopeCy=floor(sh*.92);
+ label(sw*.09,scopeCy,"−1",0xe49069,9*su);label(sw*.91,scopeCy,"+1",0xe0cba4,9*su);
+ scopeValid=min(ll,rrPower)>.0000000003;
+ scopeVal=scopeValid?max(-1,min(1,lr/sqrt(ll*rrPower))):0;
+ corrShow+=(scopeVal-corrShow)*(1-exp(-scopeDT/.09));
+ si=-8;loop(17,
+  gfx_set(si<0?.75:.54,si<0?.32:.68,.37,.75);st=si==0?5:si%4?2:3;
+  gfx_rect(xc+si*sw*.04,scopeCy-st*su,1,2*st*su);si+=1;
+ );
+ scopeValid?disk(xc+corrShow*sw*.32,scopeCy,2*su,0xffdb89);
+);
+gfx_ext_flags=gfx_ext_flags&(-513);
+prev=mouse_cap&1;
+
+rubyWell?(
+ gmem[6]=scopeOver&&!scopeOn&&!menuOpen&&!menuHeld&&!pressClip&&!grab?(clipHot?7:wheelTarget):0;
+ gmem[7]=time_precise();gmem[8]=mouse_cap;
+ mouse_y=rwMouse;gfx_dest=-1;gfx_mode=0;gfx_a=1;
+ gfx_set(.112,.116,.119,1);gfx_rect(0,0,gfx_w,gfx_h);
+ gfx_blit(101,1,0,0,0,rubyFace,rwH,0,rwY,rubyFace,rwOut);
+);

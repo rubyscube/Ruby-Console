@@ -1,0 +1,88 @@
+desc:Ruby Socket
+options:no_meter
+options:gmem=RubySocket
+slider1:0<0,1,1>-Other FX
+@init
+gfx_ext_retina=1;gfx_ext_flags=256;
+@gfx 220 600
+function colour(c)(gfx_set(((c>>16)&255)/255,((c>>8)&255)/255,(c&255)/255,1););
+function readstr(p,s) local(i)(strcpy(s,"");i=0;while(i<38&&gmem[p+i]>0)(str_setchar(s,i,gmem[p+i]);i+=1;););
+function txt(x,y,sz,lim,c,s) local(i,j)(
+ gfx_setfont(1+floor(sz)%7,"Helvetica Neue",max(7,sz),'b');
+ gfx_measurestr(s,i,j);i>lim?(gfx_setfont(8,"Helvetica Neue",max(7,floor(sz*lim/i)),'b');gfx_measurestr(s,i,j););
+ while(i>lim && sz>5)(sz-=1;gfx_setfont(8,"Helvetica Neue",sz,'b');gfx_measurestr(s,i,j););
+ gfx_x=max(2,floor(x-i/2));gfx_y=max(1,floor(y-j/2));colour(c);gfx_drawstr(s,0,min(w-2,ceil(x+lim/2)+1),h);
+);
+function send(k,v,kind)(
+ gmem[b+2]=k;gmem[b+3]=v;gmem[b+4]=kind;gmem[b+5]=gmem[b+1];gmem[b+6]+=1;
+);
+tr=get_host_placement(slot,flags);
+b=256+((tr+1)*32+slot)*256;
+// The well has a fixed face even while REAPER widens its scroll thumb.
+rubyFace=gfx_w;
+(gfx_ext_flags&1)?(
+ rubyNominal=(tr==-1?110:68);
+ rubyTarget=rubyNominal*floor(.5+2*gfx_w/rubyNominal)/2;
+ gfx_w>=rubyTarget&&gfx_w<=rubyTarget*1.065?rubyFace=rubyTarget;
+ gfx_w>rubyFace?(gfx_set(.083,.085,.087,1);gfx_rect(rubyFace,0,gfx_w-rubyFace,gfx_h););
+);
+rubyWell=(gfx_ext_flags&1)&&rubyFace>0;
+rubyWell?(
+ rwK=rubyFace/rubyNominal;
+ rwH=floor(140*rwK+.5);rwY=floor(7*rwK+.5);rwOut=floor(140*rwK+.5);
+ gfx_getimgdim(101,rwA,rwB);
+ rwA!=rubyFace||rwB!=gfx_h?gfx_setimgdim(101,rubyFace,gfx_h);
+ gfx_dest=101;gfx_set(.112,.116,.119,1);gfx_rect(0,0,rubyFace,gfx_h);
+ rwMouse=mouse_y;mouse_y=(rwMouse-rwY)*rwH/rwOut;
+);
+
+w=rubyFace;h=gfx_h;
+(gfx_ext_flags&1)&&tr==-1?h=min(h,floor(w*140/110+.5));
+(gfx_ext_flags&1)&&tr>=0?(
+ rdK=w/68;h=min(h,140*rdK);
+ colour(0x27292a);gfx_rect(0,h,w,gfx_h-h);
+ colour(0x0e0f10);gfx_rect(0,h,w,rdK);
+ colour(0x3c3d3c);gfx_rect(0,h+rdK,w,rdK);
+);
+
+gfx_ext_flags|=512;
+colour(0x181a1b);gfx_rect(0,0,w,h);
+hover=mouse_x>=0&&mouse_x<w&&mouse_y>=0&&mouse_y<h;
+hover&&(slider1>=.5||abs(mouse_y-h*.5)<h*.24)?gfx_ext_flags=gfx_ext_flags&(-513);
+tap=(mouse_cap&1)&&!held&&hover;held=mouse_cap&1;
+k=h/140;
+slider1<.5?(
+ glow+=((hover?1:0)-glow)*.23;
+ gfx_set(.88,.76,.56,.32+.65*glow);
+ gfx_rect(w*.5-7*k,h*.5-k,14*k,2*k);gfx_rect(w*.5-k,h*.5-7*k,2*k,14*k);
+ tap?cmd=1;
+):(
+ b=256+(tr+1)*512;
+ colour(0x292a2a);gfx_rect(0,0,w,19*k);
+ txt(w/2,9*k,9*k,w*.93,0xedd6b6,"OTHER FX");
+ count=gmem[b];page=min(gmem[b+1],max(0,ceil(count/6)-1));
+ row=floor((mouse_y/k-20)/17);
+ i=0;loop(6,
+  ypos=(20+17*i)*k;
+  active=hover&&row==i;
+  colour(active?0x42392f:0x232526);gfx_rect(0,ypos,w,16*k);
+  i+page*6<count?(
+   readstr(b+4+i*42,#fx);
+   txt(w/2,ypos+8*k,8*k,w*.96,gmem[b+44+i*42]?0xffdfad:0x948e88,#fx);
+   tap&&active?cmd=((mouse_cap&8)?30:10)+i;
+  ):tap&&active?cmd=2;
+  i+=1;
+ );
+ txt(w*.5,131*k,10*k,w*.8,0xffcd82,"+");
+ count>6?(
+  txt(w*.15,131*k,10*k,w*.2,0xc8b694,"<");txt(w*.85,131*k,10*k,w*.2,0xc8b694,">");
+ );
+ tap&&mouse_y>122*k?(count>6&&mouse_x<w*.3?page=max(0,page-1):count>6&&mouse_x>w*.7?page=min(ceil(count/6)-1,page+1):cmd=2;);
+ gmem[b+1]=page;
+);
+cmd&&tr>=-1&&tr<128?(gmem[1]=tr+1;gmem[2]=slot;gmem[3]=cmd;gmem[0]+=1;cmd=0;);
+rubyWell?(
+ mouse_y=rwMouse;gfx_dest=-1;gfx_mode=0;gfx_a=1;
+ gfx_set(.112,.116,.119,1);gfx_rect(0,0,gfx_w,gfx_h);
+ gfx_blit(101,1,0,0,0,rubyFace,rwH,0,rwY,rubyFace,rwOut);
+);

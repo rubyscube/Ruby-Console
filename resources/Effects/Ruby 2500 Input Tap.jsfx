@@ -1,0 +1,31 @@
+desc:Ruby 2500 Input Tap
+version:1.1.0
+options:no_meter
+options:gmem=RubyAPIremote1
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+@init
+ringpos=0;
+@block
+tn=get_host_placement(sidx,fl);
+addr=128+((tn+1)*96+sidx)*64;
+runmeter=tn>=-1 && tn<1300 && fl==0 && sidx>=0 && sidx<96 && gmem[addr+31]==1;
+runmeter ? (
+  lag=floor(gmem[addr+30]);
+  left=samplesblock; total=0;
+);
+@sample
+runmeter ? (
+  ringpos=(ringpos+1)&65535;
+  ringpos[0]=spl0*spl0+spl1*spl1;
+  delayed=(ringpos-lag)&65535;
+  total+=delayed[0];
+  left-=1;
+  left==0 ? (
+    gmem[addr+32]=total;
+    gmem[addr+33]+=1;
+  );
+);
+

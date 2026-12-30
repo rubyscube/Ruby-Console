@@ -1,0 +1,28 @@
+desc:Ruby GR Reference
+options:no_meter
+options:gmem=RubySSLremote1
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+@block
+tn=get_host_placement(sidx,fl);
+addr=128;
+runmeter=tn==-1 && sidx==3 && fl==0 && sidx>=0 && sidx<96 && gmem[addr+31]==1;
+runmeter ? (
+  lag=floor(gmem[addr+30]);
+  left=samplesblock; total=0;
+);
+@sample
+runmeter ? (
+  pos=(pos+1)&65535;
+  pos[0]=spl0*spl0+spl1*spl1;
+  delayed=(pos-lag)&65535;
+  total+=delayed[0];
+  left-=1;
+  left==0 ? (
+    gmem[addr+32]=total;
+    gmem[addr+33]+=1;
+  );
+);
+

@@ -1,0 +1,5 @@
+set -e
+cd "$(dirname "$0")"
+clang++ -std=c++17 -DRUBY_LIVE=\"$PWD\" -O2 -fobjc-arc -dynamiclib -framework AppKit -framework Metal -framework ScreenCaptureKit -framework MetalKit -framework QuartzCore plasma.mm -o reaper_rubymetal.dylib
+codesign -s - -f reaper_rubymetal.dylib
+codesign --verify reaper_rubymetal.dylib

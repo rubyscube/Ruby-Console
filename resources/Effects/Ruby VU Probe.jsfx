@@ -1,0 +1,19 @@
+desc:Ruby VU Probe
+options:no_meter
+slider1:0<0,4,0.000001>-Left
+slider2:0<0,4,0.000001>-Right
+slider3:0<0,128,1>-ID
+slider4:0<0,3,1>-Peak flags
+@init
+step=13.5972/srate; damp=1-2*0.81526375*step;
+ref=$pi/2*10^(18/20);
+@sample
+vL=damp*vL+step*(abs(spl0)*ref-L);
+vR=damp*vR+step*(abs(spl1)*ref-R);
+L+=step*vL; R+=step*vR;
+slider1=min(4,max(0,L));
+slider2=min(4,max(0,R));
+
+abs(spl0)>=0.707945784 ? pl=srate*.18 : pl=max(0,pl-1);
+abs(spl1)>=0.707945784 ? pr=srate*.18 : pr=max(0,pr-1);
+slider4=(pl>0)+2*(pr>0);

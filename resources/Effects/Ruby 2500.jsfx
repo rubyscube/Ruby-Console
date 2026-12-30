@@ -1,0 +1,387 @@
+desc:Ruby 2500
+version:1.2.2
+options:no_meter
+options:gmem=RubyAPIremote1
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+@init
+gfx_ext_retina=1;gfx_ext_flags=256;
+@block
+tn=get_host_placement(sidx,fl);
+addr=128+((tn+1)*96+sidx)*64;
+runmeter=tn>=-1 && tn<1300 && fl==0 && sidx>=0 && sidx<96 && gmem[addr+31]==1;
+runmeter ? (
+  lag=floor(gmem[addr+30]);
+  left=samplesblock; total=0;
+);
+@sample
+runmeter ? (
+  ringpos=(ringpos+1)&65535;
+  ringpos[0]=spl0*spl0+spl1*spl1;
+  delayed=(ringpos-lag)&65535;
+  total+=delayed[0];
+  left-=1;
+  left==0 ? (
+    gmem[addr+32]=total;
+    gmem[addr+33]+=1;
+  );
+);
+
+@serialize
+file_var(0,apiPalette);
+@gfx 220 600
+
+function spectrum(ph,lum) local(rr,gg,bb) (
+   rr=floor(lum*(148+105*cos(ph)));gg=floor(lum*(148+105*cos(ph-2.0944)));bb=floor(lum*(148+105*cos(ph+2.0944)));
+   rr*65536+gg*256+bb;
+ );
+function ink(col) (gfx_set(((col>>16)&255)/255,((col>>8)&255)/255,(col&255)/255,1););
+function disk(x,y,r,col) (ink(col);gfx_circle(x,y,r,1,1););
+function dash(x,y,a,r,s,w,col) local(i,j,n) (
+  ink(col); i=sin(a); j=-cos(a); n=ceil(s-r);
+  loop(n+1,gfx_circle(x+i*r,y+j*r,w/2,1,1);r+=1;);
+);
+function textat(x,y,size,limit,col,str) local(tw,th) (
+ gfx_setfont(1+max(7,floor(size))%7,"Helvetica Neue",max(7,floor(size)),'b');
+ gfx_measurestr(str,tw,th);
+ tw>limit?(gfx_setfont(1+max(6,floor(size*limit/tw))%7,"Helvetica Neue",max(6,floor(size*limit/tw)),'b');gfx_measurestr(str,tw,th););
+ ink(col);gfx_x=floor(x-tw*0.5);gfx_y=floor(y-th*0.5);gfx_drawstr(str);
+);
+function caption(x,y,size,limit,col,str) local(tw,th) (
+ gfx_setfont(8,"Arial Narrow",max(7,floor(size)),'b');
+ gfx_measurestr(str,tw,th);
+ tw>limit?(gfx_setfont(8,"Arial Narrow",max(6,floor(size*limit/tw)),'b');gfx_measurestr(str,tw,th););
+ ink(col);gfx_x=floor(x-tw*0.5);gfx_y=floor(y-th*0.5);gfx_drawstr(str);
+);
+function box(x,y,w,h,c) (ink(c); gfx_rect(x,y,w,h););
+function send(k,v,endgesture) (
+ gmem[b+17]=token;gmem[b+18]=k;gmem[b+19]=v;gmem[b+20]=endgesture;
+ gmem[b+21]=time_precise();gmem[b+16]+=1;
+);
+// Ruby 2500 • dial scales follow the UADx switch positions.
+function linew(x1,y1,x2,y2,width,col) local(n,j) (
+ ink(col);
+ width<=1.1 ? gfx_line(x1,y1,x2,y2,1) : (
+   n=max(1,ceil(max(abs(x1-x2),abs(y1-y2))));
+   j=0;loop(n+1,gfx_circle(x1+(x2-x1)*j/n,y1+(y2-y1)*j/n,width/2,1,1);j+=1;);
+ );
+);
+function shade(x,y,w,h,c1,c2) local(r,g,b) (
+ r=(c1>>16)&255;g=(c1>>8)&255;b=c1&255;
+ gfx_gradrect(x,y,w,h,r/255,g/255,b/255,1,0,0,0,0,(((c2>>16)&255)-r)/(255*h),(((c2>>8)&255)-g)/(255*h),((c2&255)-b)/(255*h),0);
+);
+function dial(x,y,r,v,hi) local(a,j,m,u,z,c,l) (
+ m=i>=3&&i<=5?6:10;
+ j=0;loop(m+1,
+ a=(j/m-0.5)*4.72;
+ (!embedded || abs(cos(a))>(compact?0.76:0.38))?disk(x+sin(a)*r*1.26,y-cos(a)*r*1.26,max(0.82,r*0.059),(apiCoolView?(apiWild?spectrum(apiPhase+i+j*.5,1):0x80c8e6):0xe7bd86));j+=1;
+ );
+ a=(v-0.5)*4.72;u=sin(a);z=-cos(a);
+ disk(x,y+r*0.14,r,0x0b0b0d);
+ c=hi?0xffce8f:(apiCoolView?(compact?0xe1dfda:0xbdbfc2):0xe5d4bb);
+ j=0;loop(4,
+ l=a+j*1.570796;
+ disk(x+sin(l)*r*0.74,y-cos(l)*r*0.74,r*0.24,c);
+ j+=1;);
+ disk(x,y,r*0.9,c);
+ ink(c);gfx_triangle(x-z*r*0.54,y+u*r*0.54,x+z*r*0.54,y-u*r*0.54,x+u*r*(compact?1.15:1.42)+z*r*(compact?0.156:0.115),y+z*r*(compact?1.15:1.42)-u*r*(compact?0.156:0.115),x+u*r*(compact?1.15:1.42)-z*r*(compact?0.156:0.115),y+z*r*(compact?1.15:1.42)+u*r*(compact?0.156:0.115));
+ disk(x,y,r*0.763,0x151519);
+ disk(x,y-r*0.045,r*0.701,i==1?0xeee9df:i==2?(apiCoolView?0xf0564b:0xe6cba3):(apiCoolView?0x555558:0x62564b));
+ disk(x,y+r*0.024,r*0.679,i==1?(apiCoolView?(apiWild?0x62f7ea:0xbab9b7):0xebdcc4):i==2?(apiCoolView?(apiWild?0xff53c7:0xb52328):0xc1a581):(apiCoolView?(apiWild?spectrum(i*1.9,.47):0x262628):0x302c29));
+);
+function varcap(x,y,r,v,hi) local(a) (
+ a=(v-0.5)*4.72;
+ disk(x,y,r*0.68,0x101113);
+ disk(x,y,r*0.59,hi?0xffedbd:(apiCoolView?0x94dbfa:0xffc771));
+ disk(x,y,r*0.50,hi?0xffb75a:(apiCoolView?0x4291b5:0xb49369));
+ dash(x,y,a,r*0.06,r*0.45,max(1.8,r*0.156),0xfff6df);
+);
+function vu(x,y,w,h,lev,live) local(j,t,mx,my,xx,yy,c,k) (
+ box(x,y,w,h,0x555454);
+ x+=1;y+=1;w-=2;h-=2;
+ box(x,y,w,h,0x0c0d0e);
+ x+=w*0.035;y+=h*0.072;w*=0.93;h*=0.856;
+ shade(x,y,w,h,apiWild?0xc363fe:0xda7732,apiWild?0x79ffe7:0xffdd88);
+ shade(x,y+h*0.12,w,h*0.76,apiWild?0xf6acff:0xffb456,apiWild?0x81fbe6:0xffda88);
+ gfx_gradrect(x,y,w*0.12,h,0.28,0.10,0.01,0.32,0,0,0,-0.32/(w*0.12),0,0,0,0);
+ gfx_gradrect(x+w*0.88,y,w*0.12,h,0.28,0.10,0.01,0,0,0,0,0.32/(w*0.12),0,0,0,0);
+ gfx_gradrect(x,y+h*0.73,w,h*0.27,1,0.92,0.67,0,0,0,0,0,0,0,0,0.49/(h*0.27));
+ mx=x+w*0.5;my=y+h*0.945;
+ textat(mx,y+h*0.674,h*0.22,w*0.32,0x854422,"GR dB");
+ j=0;loop(13,
+ t=j/6-1;
+ xx=mx+w*0.43*t;yy=y+h*(0.39+0.21*t*t);
+ c=j>9?0xb22418:0x3b281b;
+ j>0?linew(mx+w*0.43*(t-1/6),y+h*(0.39+0.21*sqr(t-1/6)),xx,yy,1,c);
+ k=j%3==0?0.145:0.074;
+ linew(xx,yy,xx+(xx-mx)*k,yy+(yy-my)*k,1,c);
+ j%3==0 && (w>57 || j%6==0)?textat(mx+w*0.39*t,yy-h*0.237,h*0.304,w*0.19,c,j==0?"20":j==3?"6":j==6?"3":j==9?"0":"+");
+ j+=1;);
+ t=lev<=6?0.5-lev/6:-0.5-min(14,lev-6)/28;
+ live?linew(mx,my,mx+w*0.486*t,y+h*(0.318+0.237*t*t),max(1.2,h*0.037),0x2d1d1b);
+ disk(mx,my,h*0.086,0x31221c);
+);
+function locate(i) (
+ colx=pad+((i-1)%2)*colw;
+ cx=floor(colx+colw*(compact?0.244:0.226));cy=floor(top+row*(floor((i-1)/2)+0.5));
+ compact?(cx=floor(colx+colw*0.265);cy=floor(top+row*(floor((i-1)/2)+0.424)););
+ tx=colx+colw*(compact?0.758:0.737);
+);
+function value(i,v) local(j) (
+ j=floor(v*6+0.5);
+ i==1?sprintf(#val,"%+.1f",gmem[b+40]):
+ i==2?sprintf(#val,"%.1f",gmem[b+41]):
+ i==3?strcpy(#val,j==0?".03":j==1?".1":j==2?".3":j==3?"1":j==4?"3":j==5?"10":"30"):
+ i==4?strcpy(#val,j==0?".05":j==1?".1":j==2?".2":j==3?".5":j==4?"1":j==5?"2":"VAR"):
+ i==5?strcpy(#val,j==0?"1.5:1":j==1?"2:1":j==2?"3:1":j==3?"4:1":j==4?"6:1":j==5?"10:1":"∞:1"):
+ sprintf(#val,"%.0f%%",v*100);
+);
+track=get_host_placement(slot,flags);
+
+// The well has a fixed face even while REAPER widens its scroll thumb.
+rubyFace=gfx_w;
+(gfx_ext_flags&1)?(
+ rubyNominal=68;
+ rubyTarget=rubyNominal*floor(.5+2*gfx_w/rubyNominal)/2;
+ gfx_w>=rubyTarget&&gfx_w<=rubyTarget*1.065?rubyFace=rubyTarget;
+ gfx_w>rubyFace?(gfx_set(.083,.085,.087,1);gfx_rect(rubyFace,0,gfx_w-rubyFace,gfx_h););
+);
+rubyWell=(gfx_ext_flags&1)&&rubyFace>0;
+rubyWell?(
+ rwK=rubyFace/rubyNominal;
+ rwH=floor(140*rwK+.5);rwY=floor(7*rwK+.5);rwOut=floor(140*rwK+.5);
+ gfx_getimgdim(101,rwA,rwB);
+ rwA!=rubyFace||rwB!=gfx_h?gfx_setimgdim(101,rubyFace,gfx_h);
+ gfx_dest=101;gfx_set(.112,.116,.119,1);gfx_rect(0,0,rubyFace,gfx_h);
+ rwMouse=mouse_y;mouse_y=(rwMouse-rwY)*rwH/rwOut;
+);
+
+W=rubyFace;H=rubyWell?rwH:gfx_h;embedded=gfx_ext_flags&1;
+b=128+((track+1)*96+slot)*64;
+ok=track>=-1 && track<1300 && flags==0 && slot>=0 && slot<96;
+ok ? (token=gmem[b+9]; ok=token>0 && abs(time_precise()-gmem[b])<0.45;);
+// A single Bus Input owns the track palette. Unpaired remotes keep their own.
+palLinked=ok && gmem[b+56]==token && abs(time_precise()-gmem[b+57])<.45;
+palCurrent=palLinked?gmem[b+58]:apiPalette;
+apiCoolView=palCurrent!=1;apiWild=palCurrent==2;apiPhase=time_precise()*1.7;
+pad=max(1,floor(W*0.02));
+compact=embedded && track>=0;
+top=compact?min(H*0.169,W*0.297):min(H*0.211,W*0.377);
+foot=compact?min(H*0.127,W*0.235):min(H*0.158,W*0.28);
+row=(H-top-foot)/3;typeRow=row;
+colw=(W-2*pad)/2;
+rad=min(colw*(compact?0.231:0.166),row*(compact?0.356:0.306));
+compact?rad=min(colw*0.303,row*0.307);
+keyw=W*0.21;
+variable=ok && gmem[b+4]>0.92 && gmem[b+44]==token;
+hot=0;i=1;
+loop(6,
+ locate(i);
+ (!compact||mouse_x>=colx-1&&mouse_x<colx+colw-1) && sqr(mouse_x-cx)+sqr(mouse_y-cy)<sqr(rad*(compact?1.25:1.44)) && (!embedded||mouse_x<W*0.885)?hot=(i==4 && variable && sqr(mouse_x-cx)+sqr(mouse_y-cy)<sqr(rad*0.635))?12:i;
+ i+=1;
+);
+mouse_x>=0 && mouse_x<W*0.966 && mouse_y>=0 && mouse_y<top ? hot=(compact?(mouse_x>W*0.703 && mouse_y<top*0.63):(mouse_x>W*0.688 && mouse_y>top*0.65))?7:14;
+mouse_x>=0 && mouse_x<W*0.966 && mouse_y>=H-foot && mouse_y<H ? hot=8+floor(mouse_x*3/W);
+mouse_x>W*(compact?0.786:0.52) && mouse_x<W*0.965 && mouse_y>=top && mouse_y<top+row*0.46 && hot==0 ? hot=11;
+(!ok || (hot==2 && gmem[b+13]<0.5))?hot=0;
+// Inline palette. Consume opening and selection presses through release.
+palX=mouse_x;palY=mouse_y;palKeys=mouse_cap&3;
+palInside=palX>=0&&palX<W&&palY>=0&&palY<H;
+palStep=max(1,floor(min(H*.143,W*.28)));
+// Embedded neutral area passes wheel input to the mixer. The companion
+ // relays only a right click, addressed to the hovered track and FX.
+ rubyPopup=0;
+ embedded && palInside && gmem[75]>0 && abs(time_precise()-gmem[75])<.18 && gmem[76]==track+1 && gmem[77]==slot ? (
+   gmem[75]=0;rubyPopup=1;
+ );
+ rubyPopup?palKeys=2;
+palKeys==0?palHeld=0;
+palInside && !drag && !palHeld && (palKeys&2)?(
+ palVisible=!palVisible;palHeld=1;palAway=0;
+ palTop=floor(max(0,min(H-3*palStep,palY-1.5*palStep)));
+);
+palOver=palInside && palY>=palTop && palY<palTop+3*palStep?floor((palY-palTop)/palStep):-1;
+palVisible?(
+ palInside?palAway=0:(palAway==0?palAway=time_precise();time_precise()-palAway>.55?palVisible=0;);
+ !palHeld && (palKeys&1)?(
+   palOver>=0 && palOver!=palCurrent?(
+     palLinked?(
+       gmem[b+59]=token;gmem[b+60]=palOver;gmem[b+61]=time_precise();
+     ):(apiPalette=palOver;sliderchange(-1););
+   );
+   palVisible=0;palHeld=1;
+ );
+);
+palVisible||palHeld?(hot=0;mouse_wheel=0;);
+hintKey=hot;
+ (embedded && ok) && hintKey && !drag && !(mouse_cap&3) && mouse_wheel==0 && mouse_x>=0 && mouse_y>=0 && mouse_x<rubyFace && mouse_y<gfx_h ? (
+  gmem[66]=hintKey;gmem[67]=track+1;gmem[68]=slot;gmem[69]=time_precise();
+ );
+embedded ? (
+  rubyPass=!(palVisible||palHeld||hot||drag||prev);
+  gfx_ext_flags=rubyPass?(gfx_ext_flags|512):(gfx_ext_flags&(-513));
+  rubyPass && palInside ? (
+    gmem[73]=track+1;gmem[74]=slot;gmem[72]=time_precise();
+  ) : gmem[73]==track+1 && gmem[74]==slot ? gmem[72]=0;
+ );
+down=(palVisible||palHeld)?0:mouse_cap&1;
+ok && down&&!prev && hot?(
+ hot==14?send(14,0,1):hot>=8&&hot<=11?(old=gmem[b+hot+2];send(hot,hot>=10?1-old:old>0.75?0:old+0.5,1);):hot==7?send(7,1-gmem[b+7],1):(
+   drag=hot;start=gmem[b+(hot==12?14:hot)];origin=lasty=mouse_y;held=token;
+ );
+);
+drag?(
+ !ok||held!=token?drag=0:!down?(send(15,0,1);drag=0;):mouse_y!=lasty?(
+   v=max(0,min(1,start+(origin-mouse_y)/(max(115*gfx_ext_retina,rad*4)*(mouse_cap&8?5:1))));
+   lasty=mouse_y;send(drag,v,0);
+ );
+);
+prev=down;
+embedded && ok && hot && (hot<=6||hot==12) && !drag ? (
+ gmem[1]=b;gmem[2]=hot;gmem[3]=token;gmem[5]=(mouse_cap&8)?1:0;gmem[4]=time_precise();published=1;
+) : published?(gmem[1]==b?gmem[2]=0;published=0;);
+mouse_wheel!=0?(
+ hot && (hot<=6||hot==12) && !drag ? (
+   step=hot>=3&&hot<=5?1/6:0.01;
+   send(hot,gmem[b+(hot==12?14:hot)]+sign(mouse_wheel)*step/((hot<=2||hot==12) && mouse_cap&8?5:1),1);
+ );
+ mouse_wheel=0;
+);
+powerOn=ok && gmem[b+7]>0.5;
+valid=ok && gmem[b+13]>0.5 && gmem[b+31] && gmem[b+8] && powerOn && gmem[b+37]<0.5 && gmem[b+38]<0.5 && gmem[b+39]>0.999 && gmem[b+6]>=0.25 && abs(time_precise()-gmem[b+36])<0.35 && gmem[b+35]>0.00000002;
+valid ? (
+  mix=gmem[b+6];
+  amp=exp(-gmem[b+34]*0.11512925465);
+  wetamp=(amp-(1-mix))/mix;
+  valid=wetamp>0.01;
+  reading=max(0,min(40,gmem[b+41]-8.685889638*log(max(0.01,wetamp))));
+);
+!valid?reading=0;
+now=time_precise();
+display=valid?max(reading,display-max(0,now-lastframe)*22):0;
+// Keep meter motion live. Report the largest observed GR per 300 ms.
+!valid ? (
+  grWindowEnd=0; grBucket=0; grNumber=0;
+) : (
+  grWindowEnd==0 || grSource!=token || now-lastframe>.45 || now<lastframe ? (
+    grSource=token; grWindowEnd=now+.300;
+    grBucket=reading; grNumber=reading;
+  ) : (
+    grBucket=max(grBucket,reading);
+    now>=grWindowEnd ? (
+      grNumber=grBucket; grBucket=0; grWindowEnd=now+.300;
+    );
+  );
+);
+lastframe=now;
+apiWild?box(0,0,W,H,0x140921):apiCoolView?shade(0,0,W,H,0x29292c,0x1d1e20):box(0,0,W,H,0x222324);
+box(0,0,W,top,(apiCoolView?(apiWild?0x260f38:0x18191b):0x191a1b));
+compact?(
+ valid?sprintf(#gr,"%.1f",grNumber):strcpy(#gr,"—");
+ textat(W*0.162,top*0.307,top*0.487,W*0.30,(apiCoolView?(apiWild?0xff74d5:0x90d9ff):0xf1c38a),"2500");
+ textat(W*0.51,top*0.30,top*0.572,W*0.342,(apiCoolView?(apiWild?0xeaff57:0xffc167):0xffbb62),#gr);
+ shade(W*0.719,top*0.045,W*0.244,top*0.508,powerOn?0xffedc2:0x63696e,powerOn?(apiCoolView?0xf6ab46:0xd3a368):0x30373d);
+ textat(W*0.841,top*0.30,top*0.423,W*0.227,powerOn?0x492414:0xffeccc,powerOn?"IN":"OUT");
+ textat(W*0.091,top*0.774,top*0.346,W*0.16,(apiCoolView?0xd5d4c8:0xeebd84),"GR");
+ box(W*0.18,top*0.60,W*0.79,top*0.337,0x0a0b0d);
+ j=0;loop(14,
+   db=j<10?(j+1)*0.5:6+(j-10)*2;
+   lx=W*(0.192+(13-j)*0.055);
+   light=valid&&display>=db;
+   shade(lx,top*0.642,W*0.044,top*0.254,apiWild?(light?spectrum(apiPhase+j*.46+display*.11,1):spectrum(apiPhase+j*.46,.22)):light?(j<6?0xffe19c:j<11?0xffac43:0xff7040):0x51342b,apiWild?(light?spectrum(apiPhase+j*.46+display*.11+.4,.8):0x210e2d):light?(j<6?0xffac48:j<11?0xef691d:0xc12a15):0x302421);
+   j+=1;
+ );
+):(
+vu(pad,pad,W*0.656,top-2*pad,display,valid);
+textat(W*0.826,top*0.175,top*0.32,W*0.266,(apiCoolView?(apiWild?0xff74d5:0x88d2f3):0xf1c38a),"2500");
+valid?sprintf(#gr,"%.1f",grNumber):strcpy(#gr,"—");
+textat(W*0.826,top*0.485,top*0.385,W*0.268,0xffbc60,#gr);
+shade(W*0.715,top*0.693,keyw,top*0.254,powerOn?0xffedc2:0x63696e,powerOn?(apiCoolView?0xf6ab46:0xd3a368):0x30373d);
+textat(W*0.82,top*0.82,top*0.246,keyw*0.84,powerOn?0x492414:0xffeccc,powerOn?"IN":"OUT");
+);
+box(0,top,W,1,apiCoolView?0x66676b:0x131415);
+!apiCoolView?box(0,top+1,W,1,0x303031);
+box(0,H-foot,W,foot,(apiCoolView?(apiWild?0x260f38:0x191a1d):0x191a1b));
+j=0;loop(3,
+ pos=(j+0.5)*W/3;
+ u=gmem[b+10+j];
+ compact?(
+  shade(pos-W*0.153,H-foot*0.94,W*0.306,foot*0.86,hot==8+j?0x5a6d79:(apiCoolView?0x46474b:0x434345),(apiCoolView?0x26272a:0x29292b));
+ ):(
+ textat(pos,H-foot*0.804,foot*(compact?0.29:0.364),W*0.316,(apiCoolView?(apiWild?0x68fff0:0x94ceea):0xeebd84),j==0?"KNEE":j==1?"THRUST":"TYPE");
+ box(pos-W*0.161,H-foot*0.62,W*0.322,foot*0.60,(apiCoolView?0x060e17:0x131415));
+ shade(pos-W*0.153,H-foot*0.59,W*0.306,foot*0.54,hot==8+j?0x5a6d79:(apiCoolView?0x46474b:0x434345),(apiCoolView?0x26272a:0x29292b));
+ );
+ strcpy(#mode,j==0?(u<0.25?"SOFT":u<0.75?"MED":"HARD"):j==1?(u<0.25?"NORM":u<0.75?"MED":"LOUD"):u<0.5?"OLD":"NEW");
+ textat(pos,H-foot*(compact?0.59:0.35),foot*(compact?0.55:0.425),W*0.30,(apiCoolView?0xffe3b2:0xfff1d9),#mode);
+ compact?box(pos-W*0.109,H-foot*0.138,W*0.218,foot*0.076,u<0.25?(apiCoolView?0x62cf93:0xffd59b):u<0.75?0xffbf53:j==2?(apiCoolView?0x69c9fa:0xf0c482):(apiCoolView?0xff6440:0xe38b39)):box(pos-W*0.08,H-foot*0.115,W*0.16,max(1,foot*0.045),j==0?0xe0583b:j==1?0xffb648:(apiCoolView?0x74afd3:0xf0c482));
+ j+=1;
+);
+ok?(
+ i=1;
+ loop(6,
+   locate(i);v=gmem[b+i];
+   value(i,v);
+   compact?(
+    i<=2 && abs(gmem[b+39+i]-floor(gmem[b+39+i]))<0.001?sprintf(#val,"%.0f",gmem[b+39+i]);
+    i==1 && gmem[b+40]>0?sprintf(#val,"%.1f",gmem[b+40]);
+    i==5?(v<0.08?strcpy(#val,"1.5"):v>0.92?strcpy(#val,"∞"):v>0.76?strcpy(#val,"10"););
+    i==6 && v>0.995?strcpy(#val,"100");
+   );
+   i==2&&gmem[b+13]<0.5?strcpy(#val,"—");
+   strcpy(#name,i==1?"THR":i==2?(gmem[b+13]>0.5?"GAIN":"AUTO"):i==3?"ATK":i==4?"REL":i==5?"RATIO":"MIX");
+   !embedded?strcpy(#name,i==1?"THRESHOLD  dB":i==2?(gmem[b+13]>0.5?"MAKE UP  dB":"AUTO"):i==3?"ATTACK  ms":i==4?"RELEASE  s":i==5?"RATIO":"MIX");
+   i==4 && variable ? (
+    strcpy(#name,embedded?"VAR":"VAR RELEASE  s");
+    gmem[b+42]>=0 ? (
+      sprintf(#val,gmem[b+43]>1?"%.2f":"%.1f",gmem[b+42]);
+      embedded && gmem[b+42]<1?str_delsub(#val,0,1);
+    ):strcpy(#val,"—");
+   );
+   compact?(
+    ry=top+floor((i-1)/2)*row;
+    i==3||i==5?(apiCoolView?box(pad,ry,W-2*pad,1,0x141517):(box(0,ry,W,1,0x131415);box(0,ry+1,W,1,0x303031);););
+    dial(cx,cy,rad*0.874,v,(drag?drag:hot)==i);
+    i==4&&variable?varcap(cx,cy,rad,gmem[b+14],(drag?drag:hot)==12);
+    caption(colx+colw*0.741,ry+row*0.203,min(row*0.361,colw*0.277),colw*0.519,hot==11&&i==2?(apiWild?0xeaff57:0xffc167):(apiCoolView?(apiWild?0x68fff0:0x9edcff):0xeebd84),#name);
+    textat(colx+colw*0.652,ry+row*0.836,min(row*0.37,colw*0.365),colw*0.666,0xfff1d9,#val);
+   ):(
+   textat(tx,cy-row*0.192,min(typeRow*0.308,colw*0.221),colw*0.501,(apiCoolView?(apiWild?0x68fff0:0x94ceea):0xeebd84),#name);
+   dial(cx,cy,rad,v,(drag?drag:hot)==i);
+   i==4&&variable?varcap(cx,cy,rad,gmem[b+14],(drag?drag:hot)==12);
+   textat(tx,cy+row*0.183,compact?min(row*0.49,colw*0.32):min(typeRow*0.396,colw*0.269),colw*(compact?0.482:0.473),0xfff1d9,#val);
+   );
+   i+=1;
+ );
+ !gmem[b+8]?(
+  box(0,H*0.44,W,H*0.12,0x242626);
+  textat(W/2,H/2,H*0.08,W*0.84,0xffbe6b,"BYPASSED");
+ );
+):(
+ textat(W/2,H*0.37,W*0.117,W*0.89,0xffefd8,"RUBY REMOTE");
+ textat(W/2,H*0.48,W*0.11,W*0.85,0xffb561,"NO LINK");
+ textat(W/2,H*0.6,W*0.095,W*0.87,0xb7b4af,"UADx API 2500");
+ textat(W/2,H*0.665,W*0.095,W*0.87,0xb7b4af,"NEXT SLOT");
+);
+
+
+palVisible?(
+ palJ=0;loop(3,
+   palY0=palTop+palJ*palStep;palOn=palCurrent==palJ;
+   palTint=palJ==2?0xff66dc:palJ?0xffba69:0x98d7ff;
+   box(0,palY0,W,palStep,0x0e1012);
+   box(1,palY0+1,W-2,palStep-1,palOver==palJ?0x414345:palOn?(palJ==2?0x411844:palJ?0x322d27:0x223e57):0x1d2022);
+   ink(palTint);gfx_circle(floor(W*.088),floor(palY0+palStep*.5),max(2,min(W*.027,palStep*.15)),palOn,1);
+   palOn?box(1,palY0+1,max(1,floor(W*.019)),palStep-1,palTint);
+   textat(W*.555,palY0+palStep*.51,min(W*.12,palStep*.66),W*.8,palOn?palTint:0xffefda,palJ==2?"Wild Psych":palJ?"Retro Warm":"API Cool");
+   palJ+=1;
+ );
+);
+
+rubyWell?(
+ mouse_y=rwMouse;gfx_dest=-1;gfx_mode=0;gfx_a=1;
+ gfx_set(.112,.116,.119,1);gfx_rect(0,0,gfx_w,gfx_h);
+ gfx_blit(101,1,0,0,0,rubyFace,rwH,0,rwY,rubyFace,rwOut);
+);

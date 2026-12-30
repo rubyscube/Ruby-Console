@@ -1,0 +1,1139 @@
+desc:Ruby Bus Input
+version:1.3.2
+tags: utility stereo filter saturation
+options:no_meter
+options:gfx_hz=60
+options:gmem=RubyBusInput100
+slider1:0<-12,12,0.1>-Trim (dB)
+slider2:14<14,150,1>-High pass (Hz, 14 = off)
+slider3:100<0,150,1>-Width (%)
+slider4:39<39,250,1>-Mono low (Hz, 39 = off)
+slider5:0<0,100,1>-Drive (%)
+slider6:0<0,1,1{Stereo,Mono}>-Mono check
+slider7:0<0,1,1{Normal,Swap}>-Flip
+slider8:0<0,1,1{Off,On}>-Clip
+slider9:0<-24,0,0.1>-Clip threshold (dBFS)
+slider10:0<-24,0,0.1>-Clip extension (dB below -24)
+slider11:2<0,2,1{Decapitate (Hard),Ignite (Medium),Ember (Soft)}>-Clip knee
+slider12:0<0,1,1{Off,On}>-Clip Auto Gain
+slider13:0<0,2,1{API Cool,Retro Warm,Wild Psych}>-Panel palette
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+
+filename:0,roller0.png
+filename:1,roller1.png
+filename:2,roller2.png
+filename:3,roller3.png
+filename:4,roller4.png
+filename:5,roller5.png
+filename:6,roller6.png
+filename:7,roller7.png
+filename:8,roller8.png
+@init
+gfx_ext_retina=1;gfx_ext_flags=256;ext_nodenorm=1;
+slew=1-exp(-1/(srate*.012));
+fluxRate=1-exp(-2*$pi*165/srate);
+powerRate=1-exp(-1/(srate*.45));
+matchRate=1-exp(-1/(srate*.28));
+fall=exp(-1/(srate*.19));
+barFall=exp(-1/(srate*.180));
+grPeriod=max(1,floor(srate*.03));
+compGain=1;
+matchTrim=1;
+trimSmooth=1-exp(-1/(srate*.19));
+matchSense=1-exp(-1/(srate*.36));
+quickSense=1-exp(-1/(srate*.045));
+trimDown=1-exp(-1/(srate*.06));
+function glide(v,t) (abs(v-t)<.000000001?t:v+(t-v)*slew;);
+function high(x,g) instance(a,b) local(u,v,o) (
+ u=(a+g*(x-b))/(1+g*(1.41421356237+g));
+ v=b+g*u;
+ a=2*u-a;b=2*v-b;
+ o=x-1.41421356237*u-v;
+ o;
+);
+// Add only nonlinear residual. Integrate over each linear half-sample
+// interval using the antiderivative of x/sqrt(1+x*x).
+function core(x,k) instance(low,prev) local(u,m,f1,f2,f3,residue) (
+ low+=(x-low)*fluxRate;
+ u=x+.48*low;
+ m=(prev+u)*.5;
+ f1=sqrt(1+sqr(prev*k));f2=sqrt(1+sqr(m*k));f3=sqrt(1+sqr(u*k));
+ residue=((prev+m)/(f1+f2)+(m+u)/(f2+f3)-prev-u)*.5;
+ prev=u;
+ x+.68*residue;
+);
+// Four phases, 65-tap Blackman-windowed sinc. Filter only the nonlinear difference.
+pdc_bot_ch=0;pdc_top_ch=2;pdc_delay=32;
+ci=0;loop(65,
+ ct=(ci-32)*.25;
+ 500[ci]=(ci==32?1:sin($pi*ct)/($pi*ct))*(.42-.5*cos(2*$pi*ci/64)+.08*cos(4*$pi*ci/64));
+ ci+=1;
+);
+function processClip(x,buf) local(ph,j,v,mag,y,adr,res,out,hardY,litY,dcSlot,litInput,litNorm,grit,edge,glow,wetOut,velvet,body) (
+ buf[cp]=x;
+ out=buf[(cp-16)&31];
+ wet>0?(
+  ph=0;loop(4,
+   // Every fourth sinc tap is zero except the centre. Skip the zero phase MACs.
+   ph==0 ? v=buf[(cp-8)&31] : (
+    v=
+    buf[(cp-0)&31]*500[0+ph]+
+    buf[(cp-1)&31]*500[4+ph]+
+    buf[(cp-2)&31]*500[8+ph]+
+    buf[(cp-3)&31]*500[12+ph]+
+    buf[(cp-4)&31]*500[16+ph]+
+    buf[(cp-5)&31]*500[20+ph]+
+    buf[(cp-6)&31]*500[24+ph]+
+    buf[(cp-7)&31]*500[28+ph]+
+    buf[(cp-8)&31]*500[32+ph]+
+    buf[(cp-9)&31]*500[36+ph]+
+    buf[(cp-10)&31]*500[40+ph]+
+    buf[(cp-11)&31]*500[44+ph]+
+    buf[(cp-12)&31]*500[48+ph]+
+    buf[(cp-13)&31]*500[52+ph]+
+    buf[(cp-14)&31]*500[56+ph]+
+    buf[(cp-15)&31]*500[60+ph];
+   );
+   mag=abs(v);inPeak=max(inPeak,mag);
+   // Decapitate: exact discontinuity in slope, no soft knee or detector.
+   hardY=min(limit,max(-limit,v));
+   y=hardY;
+   igniteMix>0 || emberMix>0 ? (
+
+     igniteMix>0?(
+       // Ignite: drive a band-limited parallel path. Keep sub energy out of it.
+       buf[161]+=tiltRate*(v-buf[161]);
+       edge=v-buf[161];
+       buf[163]+=biteRate*(edge-buf[163]);
+       grit=buf[163]*5/limit;
+       grit=grit/sqrt(1+grit*grit);
+       buf[164]+=airRate*(grit-buf[164]);
+       // Blend a restrained parallel mid push, mostly on attacks.
+       litInput=v*(1-.15*fireDrive)+limit*.24*fireDrive*buf[164];
+       litNorm=litInput/limit;
+       // Eighth-order soft ceiling: roughly 0.75 dB at unity drive.
+       litY=litInput/sqrt(sqrt(sqrt(1+sqr(sqr(sqr(litNorm))))));
+       y+=igniteMix*(litY-hardY);
+     );
+     emberMix>0?(
+       // Ember: concentrate the even harmonic in the body, keep the top open.
+       buf[166]+=bodyRate*(v-buf[166]);
+       body=buf[166]*emberGain/limit;
+       glow=body*body/(1+body*body);
+       glow*=-.27*limit*glowFocus;
+       dcSlot=buf+160;
+       velvet=v*emberGain+glow;
+       velvet=velvet/sqrt(1+sqr(velvet/limit));
+       // Remove only DC introduced by the asymmetric contribution.
+       body=v*emberGain;
+       dcSlot[0]+=dcRate*(velvet-body/sqrt(1+sqr(body/limit))-dcSlot[0]);
+       velvet-=dcSlot[0];
+       buf[162]+=velvetRate*(velvet-buf[162]);
+       buf[165]+=silkRate*(buf[162]-buf[165]);
+       velvet+=absorb*(buf[165]-velvet);
+       y+=emberMix*(velvet-hardY);
+     );
+   );
+   // Compare the input peak with the actual shaped peak in short stereo windows.
+   outPeak=max(outPeak,abs(y));
+   adr=buf+32;
+   adr[(cp*4+ph)&127]=y-v;
+   ph+=1;
+  );
+  // Symmetric 65-tap reconstruction, paired about tap 32.
+  j=cp*4;
+  res=adr[(j-32)&127]+
+    500[1]*(adr[(j-1)&127]+adr[(j-63)&127])+
+    500[2]*(adr[(j-2)&127]+adr[(j-62)&127])+
+    500[3]*(adr[(j-3)&127]+adr[(j-61)&127])+
+    500[5]*(adr[(j-5)&127]+adr[(j-59)&127])+
+    500[6]*(adr[(j-6)&127]+adr[(j-58)&127])+
+    500[7]*(adr[(j-7)&127]+adr[(j-57)&127])+
+    500[9]*(adr[(j-9)&127]+adr[(j-55)&127])+
+    500[10]*(adr[(j-10)&127]+adr[(j-54)&127])+
+    500[11]*(adr[(j-11)&127]+adr[(j-53)&127])+
+    500[13]*(adr[(j-13)&127]+adr[(j-51)&127])+
+    500[14]*(adr[(j-14)&127]+adr[(j-50)&127])+
+    500[15]*(adr[(j-15)&127]+adr[(j-49)&127])+
+    500[17]*(adr[(j-17)&127]+adr[(j-47)&127])+
+    500[18]*(adr[(j-18)&127]+adr[(j-46)&127])+
+    500[19]*(adr[(j-19)&127]+adr[(j-45)&127])+
+    500[21]*(adr[(j-21)&127]+adr[(j-43)&127])+
+    500[22]*(adr[(j-22)&127]+adr[(j-42)&127])+
+    500[23]*(adr[(j-23)&127]+adr[(j-41)&127])+
+    500[25]*(adr[(j-25)&127]+adr[(j-39)&127])+
+    500[26]*(adr[(j-26)&127]+adr[(j-38)&127])+
+    500[27]*(adr[(j-27)&127]+adr[(j-37)&127])+
+    500[29]*(adr[(j-29)&127]+adr[(j-35)&127])+
+    500[30]*(adr[(j-30)&127]+adr[(j-34)&127])+
+    500[31]*(adr[(j-31)&127]+adr[(j-33)&127]);
+  // Reconstruction may ring past the threshold. Bound the wet samples only.
+  wetOut=out+res*.25;
+  guardPeak=max(guardPeak,abs(wetOut));
+  out+=(wetOut-out)*wet;
+ ):(
+  memset(buf+160,0,7);adr=buf+32;memset(adr+cp*4,0,4);
+ );
+ out;
+);
+@block
+limitT=10^((slider9+slider10)/20);
+igniteT=slider11>=.5 && slider11<1.5;
+emberT=slider11>=1.5;
+fieldRate=1-exp(-1/(.004*srate));
+bodyRate=1-exp(-2*$pi*850/(4*srate));
+dcRate=1-exp(-2*$pi*6/(4*srate));
+velvetRate=1-exp(-2*$pi*2400/(4*srate));
+silkRate=1-exp(-2*$pi*6500/(4*srate));
+tiltRate=1-exp(-2*$pi*185/(4*srate));
+biteRate=1-exp(-2*$pi*3250/(4*srate));
+airRate=1-exp(-2*$pi*5950/(4*srate));
+fireFall=exp(-1/(srate*.065));
+fireRise=1-exp(-1/(srate*.00065));
+fireRelax=1-exp(-1/(srate*.009));
+fastUp=1-exp(-1/(srate*.00042));
+fastDown=1-exp(-1/(srate*.034));
+slowUp=1-exp(-1/(srate*.011));
+slowDown=1-exp(-1/(srate*.145));
+!started?(igniteMix=igniteT;emberMix=emberT;limit=limitT;wet=slider8;swapMix=slider7;);
+gainT=10^(slider1/20);
+hpT=tan($pi*max(15,slider2)/srate);hpOn=slider2>=15;
+widthT=slider3*.01;
+loT=tan($pi*max(40,slider4)/srate);loOn=slider4>=40;
+driveT=slider5*.01;
+!started?(gain=gainT;hp=hpT;hf=hpOn;width=widthT;lo=loT;lf=loOn;drive=driveT;mono=slider6;started=1;);
+@sample
+gain=glide(gain,gainT);hp=glide(hp,hpT);hf=glide(hf,hpOn);
+lo=glide(lo,loT);lf=glide(lf,loOn);
+width=glide(width,widthT);mono=glide(mono,slider6);drive=glide(drive,driveT);
+l=spl0*gain;r=spl1*gain;
+l+=hf*(left.high(l,hp)-l);r+=hf*(right.high(r,hp)-r);
+drive>0?(
+ k=drive*(.85+6.15*drive);
+ aL=cl.core(l,k);aR=cr.core(r,k);
+ pin+=(l*l+r*r-pin)*powerRate;
+ pout+=(aL*aL+aR*aR-pout)*powerRate;
+ target=min(1.995,max(.80,sqrt((pin+.00000001)/(pout+.00000001))));
+ compGain+=(target-compGain)*matchRate;
+ meter=max(meter*fall,max(abs(l-aL),abs(r-aR)));
+ autoGain=1+(compGain-1)*min(1,drive*10);l=aL*autoGain;r=aR*autoGain;
+):(
+ pin=pout=0;compGain=1;meter=0;
+ cl.low=cl.prev=cr.low=cr.prev=0;
+);
+side=(l-r)*.5;
+highside=diff.high(side,lo);
+width==1 && !lf && !mono ? (spl0=l;spl1=r;) : (
+ mid=(l+r)*.5;
+ side=(side+lf*(highside-side))*width*(1-mono);
+ spl0=mid+side;spl1=mid-side;
+);
+swapMix=glide(swapMix,slider7);
+change=(spl1-spl0)*swapMix;spl0+=change;spl1-=change;
+wet=glide(wet,slider8);limit=glide(limit,limitT);
+igniteMix=glide(igniteMix,igniteT);emberMix=glide(emberMix,emberT);
+emberMix==0?(700[166]=900[166]=700[165]=900[165]=700[162]=900[162]=700[160]=900[160]=0;);
+igniteMix==0?(700[164]=900[164]=700[163]=900[163]=700[161]=900[161]=0;);
+(emberMix>0 || igniteMix>0) && wet>0?(
+  push=max(abs(spl0),abs(spl1))/limit;
+  pressure=min(1,max(0,(push-.13)/.86));
+  snap+=(pressure-snap)*(pressure>snap?fastUp:fastDown);
+  sag+=(snap-sag)*(snap>sag?slowUp:slowDown);
+  // Separate stereo peak envelope for Ignite. Scale colour with actual
+  // peak drive, independent of Ember's early pressure response.
+  firePeak=max(push,firePeak*fireFall);
+  fireX=min(1,max(0,(firePeak-.94)/1.06));
+  fireTarget=fireX*fireX*(3-2*fireX);
+  fireDrive+=(fireTarget-fireDrive)*(fireTarget>fireDrive?fireRise:fireRelax);
+  // Keep the asymmetric colour out of pure side information.
+  fieldMid+=fieldRate*(sqr(spl0+spl1)-fieldMid);
+  fieldSum+=fieldRate*(2*(sqr(spl0)+sqr(spl1))-fieldSum);
+  glowFocus=min(1,1.7*fieldMid/(fieldSum+.000000000000000001));
+  absorb=min(.26,.08*snap+.22*sag);
+  emberGain=(1+.13*snap)/(1+.18*sag);
+): (fieldMid=fieldSum=snap=sag=firePeak=fireDrive=absorb=0;emberGain=1;);
+inPeak=0;outPeak=0;grNow=1;guardPeak=0;
+// Same 32 samples as the FIR and reconstruction guard. Compare after bus processing.
+refPower=1400[cp];
+1400[cp]=spl0*spl0+spl1*spl1;
+spl0=processClip(spl0,700);spl1=processClip(spl1,900);cp=(cp+1)&31;
+// Stereo-linked reconstruction safety. Every overshoot is included in
+// all 17 maxima surrounding its delayed sample. Average in gain space.
+1200[cp]=spl0;1240[cp]=spl1;
+1280[cp]=guardPeak>limit?wet*(1-limit/guardPeak):0;
+guardLoss=0;gi=0;
+(1280[cp]>0||guardTail>0)?(
+1280[cp]>0?guardTail=33:guardTail-=1;
+loop(17,guardLoss=max(guardLoss,1280[(cp-gi)&31]);gi+=1;);
+1320[cp]=guardLoss;
+gs=0;gi=0;loop(17,gs+=1320[(cp-gi)&31];gi+=1;);
+gg=1-gs/17;
+):(gg=1;1320[cp]=0;);
+spl0=1200[(cp-16)&31]*gg;spl1=1240[(cp-16)&31]*gg;
+// Stereo energy matching after the clipper. GR shows the cut before makeup.
+wet>0 ? (
+ // Discard stale loud history when a much quieter passage takes over.
+ shortIn+=quickSense*(refPower-shortIn);
+ shortOut+=quickSense*(spl0*spl0+spl1*spl1-shortOut);
+ shortIn<.24*matchIn ? (matchIn=shortIn;matchOut=shortOut;);
+ matchIn+=matchSense*(refPower-matchIn);
+ matchOut+=matchSense*(spl0*spl0+spl1*spl1-matchOut);
+) : (shortIn=shortOut=matchIn=matchOut=0;);
+matchAim=1;
+slider12 && slider8 && matchIn>.00000001 ? (
+ matchAim=min(1.995262315,max(.501187234,sqrt(matchIn/max(.000000000001,matchOut))));
+ shortIn<.6*matchIn ? matchAim=min(matchAim,max(1,sqrt(shortIn/max(.000000000001,shortOut))));
+);
+matchTrim+=((matchAim-matchTrim)*(slider12&&slider8?(matchAim<matchTrim?trimDown:trimSmooth):slew));
+abs(matchTrim-1)<.000000001 && matchAim==1 ? matchTrim=1;
+matchTrim!=1 ? (
+ // Limit positive makeup to available nominal digital headroom.
+ appliedTrim=1+wet*(min(matchTrim,1/limit)-1);
+ spl0*=appliedTrim;spl1*=appliedTrim;
+);
+guardPeak>limit?grNow=max(grNow,guardPeak/limit);
+wet>0?(
+  clipInput=max(clipInput,inPeak);clipOutput=max(clipOutput,outPeak);
+  clipCount+=1;
+  clipCount>=srate*.001?(
+    clipInput>.000001 && clipOutput>0?grNow=max(grNow,clipInput/clipOutput);
+    clipCount=clipInput=clipOutput=0;
+  );
+):(clipCount=clipInput=clipOutput=0;);
+// Audio-side peak latch across the UI frame, independent of display timing.
+frameAck!=frameMark?(framePeak=inPeak;frameRatio=grNow;frameMark=frameAck;):(
+ framePeak=max(framePeak,inPeak);frameRatio=max(frameRatio,grNow);
+);
+peak=max(inPeak,peak*barFall);
+
+// Ten 30 ms buckets retain secondary hits behind the loudest transient.
+!slider8?(
+ heldDb=peak=memory=grCount=grBin=grPast=0;
+ grDirty?(memset(1100,0,10);grDirty=0;);
+):(
+ grDirty=1;
+ 1100[grBin]=max(1100[grBin],grNow);
+ grCount+=1;
+ grCount>=grPeriod?(
+  grCount=0;grBin=(grBin+1)%10;1100[grBin]=0;
+  grPast=1;grIndex=0;loop(10,grPast=max(grPast,1100[grIndex]);grIndex+=1;);
+  grFloor=20*log10(grPast);
+ );
+ heldDb=max(grPast>=1?grFloor:0,heldDb-36/srate);
+ grNow>1?heldDb=max(heldDb,20*log10(grNow));
+);
+@gfx 220 600
+function ink(col) (gfx_set(((col>>16)&255)/255,((col>>8)&255)/255,(col&255)/255,1););
+function txt(x,y,sz,mx,col,str) local(tw,th) (
+ gfx_setfont(lowerFont?2:clipText?6:footerFont?5:1,lowerFont?"Arial Narrow":"Helvetica Neue",max(7,floor(sz)),'b');
+ gfx_measurestr(str,tw,th);
+ tw>mx?(gfx_setfont(lowerFont?4:clipText?7:3,lowerFont?"Arial Narrow":"Helvetica Neue",max(6,floor(sz*mx/tw)),'b');gfx_measurestr(str,tw,th););
+ ink(col);gfx_x=floor(x-tw*.5);gfx_y=floor(y-th*.5);gfx_drawstr(str);
+);
+function norm(i) (
+ i==1?(slider1+12)/24:i==2?(slider2-14)/136:i==3?slider3/150:i==4?(slider4-39)/211:slider5/100;
+);
+function adjust(i,v,done) (
+ v=min(1,max(0,v));
+ slider(i)=i==1?floor(v*240+.5)/10-12:i==2?14+floor(v*136+.5):i==3?floor(v*150+.5):i==4?39+floor(v*211+.5):floor(v*100+.5);
+ slider_automate(2^(i-1),done);
+);
+function meterPos(db) (min(1,max(0,db < -12 ? (db+48)/60 : 1+db/30)););
+function meterDb(pos) (max(-48,pos<.6 ? pos*60-48 : (pos-1)*30););
+function thrSet(db,done) local(value,hi,loPart,mask) (
+ value=floor(10*max(-48,min(0,db))+.5)/10;
+ hi=max(-24,value);loPart=min(0,value+24);
+ mask=(hi!=slider9?256:0)|(loPart!=slider10?512:0);
+ slider9=hi;slider10=loPart;
+ thrMask=thrMask|mask;
+ mask?slider_automate(mask,0);
+ done?(thrMask?slider_automate(thrMask,1);thrMask=0;);
+);
+function panel(x,y,w,h,c) (ink(c);gfx_rect(x,y,w,h););
+// Ruby Pinball. Only UI state, measured in 80 x 136 playfield pixels.
+function pbLine(x,y,a,b,c) (ink(c);gfx_line(floor(x),floor(y),floor(a),floor(b),0););
+function pbDot(x,y,r,c) (ink(c);gfx_circle(floor(x),floor(y),r,1,0););
+function pbHit(x,y,a,b,r,k,boost) local(dx,dy,u,nx,ny,d,v) (
+ dx=a-x;dy=b-y;
+ u=max(0,min(1,((pbX-x)*dx+(pbY-y)*dy)/max(1,dx*dx+dy*dy)));
+ nx=pbX-x-u*dx;ny=pbY-y-u*dy;d=sqrt(nx*nx+ny*ny);
+ d<r && d>.0001?(
+  nx/=d;ny/=d;pbX+=nx*(r-d);pbY+=ny*(r-d);
+  v=pbVX*nx+pbVY*ny;
+  v<0?(
+   pbVX+=nx*(-1.84*v+boost);
+   pbVY+=ny*(-1.84*v+boost);
+   k>0 && pbNow>5000[k]?(
+    5000[k]=pbNow+.12;pbScore+=k==1?100:50;
+   );
+  );
+ );
+);
+function pbArm(side,tilt,lift,draw) local(x,y,a,b) (
+ x=40-side*21;y=112;a=x+side*16;b=y+6-tilt*15;
+ draw?(
+  pbLine(x,y+2,a,b+2,0x613522);pbLine(x,y+1,a,b+1,0xe97a2e);
+  pbLine(x,y,a,b,0xffc15b);pbLine(x,y-1,a,b-1,0xfff1c9);
+  pbDot(x,y,2,0xffba4b);pbDot(x,y,1,0x603022);
+ ):(
+  pbHit(x,y,a,b,3.8,0,0);
+  lift>0 && abs(pbX-x)<19 && (pbX-x)*side>=-2 && pbY<y+9 && pbY>y-14 && abs(pbY-y-(b-y)*(pbX-x)*side/16)<5 ? (
+   pbVY=-162-abs(pbX-x)*3;pbVX=side*(95-abs(pbX-x)*4);
+  );
+ );
+);
+function pbBump(x,y,k,c) local(f) (
+ f=pbNow<5000[k];
+ pbDot(x,y,9,0x080e13);pbDot(x,y,8,f?0xfff7db:c);
+ pbDot(x,y,7,0x1e2630);pbDot(x,y,5,f?0xfff3bd:c);
+ pbLine(x-2,y-3,x+1,y-3,0xfff3bd);
+ pbDot(x,y,2,f?c:0x422134);
+);
+function pbDigit(x,y,n) local(bits,i) (
+ bits=n==0?31599:n==1?29850:n==2?29671:n==3?31207:n==4?18925:n==5?31183:n==6?31695:n==7?18727:n==8?31727:31215;
+ i=0;loop(15,bits&(1<<i)?panel(x+2*(i%3),y+2*floor(i/3),2,2,0xffd083);i+=1;);
+);
+function pbWord(x,y,str,c) local(k,l,v,n) (
+ ink(c);k=0;loop(strlen(str),l=str_getchar(str,k);v=l==69?31143:l==88?23213:l==73?29847:l==84?9367:l==83?29671:l==80?18927:l==65?23530:l==67?31015:l==78?24573:l==87?12269:0;
+ n=0;loop(15,v&(1<<n)?gfx_rect(x+4*k+2-n%3,y+floor(n/3),1,1);n+=1;);k+=1;);
+);
+function pbPlay() local(dt,st,steps,upL,upR,i,x,y,dx,z,saveD,saveM,ow,oh,inside,px,py) (
+ inside=mouse_x>=0&&mouse_x<W&&mouse_y>=0&&mouse_y<H;
+ !pbReady?(
+  pbReady=1;pbBalls=3;pbScore=0;pbServe=1;pbLast=pbNow;
+  pbL=pbR=0;pbWait=1;memset(5000,0,8);
+ );
+ pbLeft=pbKeys&1;pbRight=pbKeys&2;
+ pbServe && (pbKeys&4) && !pbHeld ? (
+  pbServe=0;pbBalls<=0?(pbBalls=3;pbScore=0;);
+  pbX=72;pbY=81;pbVX=-36+sin(pbNow*4)*9;pbVY=-202;
+ );
+ pbHeld=pbKeys&4;
+ dt=min(.06,max(0,pbNow-pbLast));pbLast=pbNow;
+ steps=max(1,ceil(dt*240));st=dt/steps;
+ loop(steps,
+  upL=pbL;upR=pbR;
+  pbL=max(0,min(1,pbL+st*(pbLeft?19:-12)));pbR=max(0,min(1,pbR+st*(pbRight?19:-12)));
+  pbServe>0?(
+   pbX=72;pbY=81;pbVX=-36;pbVY=-202;
+
+  ):(
+   pbVY+=172*st;pbX+=pbVX*st;pbY+=pbVY*st;
+   pbHit(4,95,4,32,3,0,0);pbHit(76,95,76,32,3,0,0);
+   pbHit(4,32,19,17,3,0,0);pbHit(19,17,61,17,3,0,0);pbHit(61,17,76,32,3,0,0);
+   pbHit(4,94,19,112,3,0,0);pbHit(76,94,61,112,3,0,0);
+   pbHit(40,34,40,34,10.5,1,55);pbHit(21,54,21,54,10.5,2,47);pbHit(59,54,59,54,10.5,3,47);
+   pbHit(12,78,24,94,3,0,pbY<94?18:0);pbHit(68,78,56,94,3,0,pbY<94?18:0);
+   pbArm(1,pbL,pbL-upL,0);pbArm(-1,pbR,pbR-upR,0);
+   z=max(1,sqrt(pbVX*pbVX+pbVY*pbVY)/240);pbVX/=z;pbVY/=z;
+   pbY>135||pbX<0||pbX>80||pbY<12?(pbBalls-=1;pbServe=1;);
+  );
+ );
+ saveD=gfx_dest;saveM=gfx_mode;gfx_getimgdim(12,ow,oh);
+ ow!=80||oh!=136?gfx_setimgdim(12,80,136);
+ gfx_dest=12;gfx_mode=0;
+ panel(0,0,80,136,0x11161d);panel(1,1,78,13,0x080c11);
+ i=0;loop(5,pbDigit(4+8*i,3,floor(pbScore/10^(4-i))%10);i+=1;);
+ i=0;loop(3,pbDot(45+i*5,8,1.2,i<pbBalls?0xff654e:0x482635);i+=1;);
+ panel(59,2,20,11,pbOver?0xce502e:0x772f28);
+ pbWord(61,5,"EXIT",0xffe2b0);
+ i=0;loop(9,pbLine(6,34+i*7,73,34+i*7,0x18232c);i+=1;);
+ pbLine(19,17,61,17,0xec9f50);
+ i=0;loop(2,
+  x=i?76:4;dx=i?-1:1;
+  pbLine(x+dx*15,17,x,32,0xec9f50);pbLine(x,32,x,94,0xffc471);
+  pbLine(x,94,x+dx*15,112,0xffb248);
+  pbLine(x+dx*8,78,x+dx*20,94,0x77d1d4);pbLine(x+dx*8,79,x+dx*20,95,0x377687);
+  pbLine(x+dx*8,78,x+dx*8,89,0x377687);pbLine(x+dx*8,89,x+dx*20,95,0x377687);
+  z=0;loop(5,panel(x+dx*3-1,36+z*7,2,4,0x386772);z+=1;);
+  pbArm(dx,i?pbR:pbL,0,1);i+=1;
+ );
+ pbBump(40,34,1,0xff5248);pbBump(21,54,2,0xffaa4b);pbBump(59,54,3,0x68c8d2);
+ // Faceted ruby inlay.
+ i=0;loop(12,dx=i<4?5+i:11-i;pbLine(40-dx,74+i,40+dx,74+i,i<4?0xd94b54:0x8c293e);i+=1;);
+ pbLine(32,77,48,77,0xff936b);pbLine(36,77,40,85,0xff675b);pbLine(44,77,40,85,0x491e38);
+ pbLine(36,77,40,74,0xffdb93);
+ pbBalls>0?(
+  px=floor(pbX);py=floor(pbY);
+  pbDot(px,py+1,3,0x0a1018);pbDot(px,py,2,0xfff4d6);pbLine(px-1,py+2,px+1,py+2,0x86adc8);
+ );
+ pbServe?(
+  panel(27,94,25,10,0x36261f);pbWord(30,96,"SPACE",0xffc068);
+ );
+ pbLine(4,130,31,130,pbLeft?0xffc040:0x80582d);pbLine(49,130,76,130,pbRight?0xffc040:0x80582d);
+ gfx_dest=saveD;gfx_mode=6;gfx_a=1;
+ gfx_blit(12,1,0,0,0,80,136,0,0,W,H);gfx_mode=saveM;
+);
+
+// The well has a fixed face even while REAPER widens its scroll thumb.
+rubyFace=gfx_w;
+(gfx_ext_flags&1)?(
+ rubyNominal=68;
+ rubyTarget=rubyNominal*floor(.5+2*gfx_w/rubyNominal)/2;
+ gfx_w>=rubyTarget&&gfx_w<=rubyTarget*1.065?rubyFace=rubyTarget;
+ gfx_w>rubyFace?(gfx_set(.083,.085,.087,1);gfx_rect(rubyFace,0,gfx_w-rubyFace,gfx_h););
+);
+rubyWell=(gfx_ext_flags&1)&&rubyFace>0;
+rubyWell?(
+ rwK=rubyFace/rubyNominal;
+ rwH=floor(140*rwK+.5);rwY=floor(7*rwK+.5);rwOut=floor(140*rwK+.5);
+ gfx_getimgdim(101,rwA,rwB);
+ rwA!=rubyFace||rwB!=gfx_h?gfx_setimgdim(101,rubyFace,gfx_h);
+ gfx_dest=101;gfx_set(.112,.116,.119,1);gfx_rect(0,0,rubyFace,gfx_h);
+ rwMouse=mouse_y;mouse_y=(rwMouse-rwY)*rwH/rwOut;
+);
+
+W=rubyFace;embedded=gfx_ext_flags&1;H=embedded?140*(W/68):gfx_h;
+head=embedded?W*.28:min(W*.19,H*.076);
+rad=min(W*.196,(H-head)*.12967);
+ pitch=(H-head)/(embedded?5:5.68);rdStart=embedded?0:head+5*pitch; rdEnd=embedded?head:H;rdSize=rdEnd-rdStart;
+ pbNow=time_precise();
+ pbRC=mouse_cap&2;
+ pbRC&&!pbPrevRC&&!pbActive&&!drag&&!pressClip&&!menuOpen&&!wasdown&&mouse_x>=W*.015&&mouse_x<W*.36&&mouse_y>=rdStart&&mouse_y<rdEnd?(
+  pbActive=1;pbReady=0;tipStart=0;pbEpoch=pbNow;pbHeld=0;gmem[61202]=pbEpoch;
+ );
+ pbPrevRC=pbRC;
+ pbActive?(
+  pbOver=mouse_x>=W*.72&&mouse_x<W&&mouse_y>=0&&mouse_y<H*.116;
+  pbKey=gfx_getchar();
+  pbKeys=(gfx_getchar('left')>0?1:0)|(gfx_getchar('rght')>0?2:0)|(gfx_getchar(32)>0||pbKey==32?4:0);
+  pbNow-gmem[61204]<.12?pbKeys|=gmem[61203];
+  pbKey==27||gfx_getchar(27)>0||(pbKeys&8)||gmem[61202]!=pbEpoch||(pbOver&&(mouse_cap&1))?(
+   gmem[61202]==pbEpoch?gmem[61200]=0;
+   pbActive=0;pbClosing=1;pbReady=0;
+  );
+ );
+ pbClosing&&!(mouse_cap&3)?(pbClosing=0;wasdown=0;);
+ pbActive||pbClosing?(
+  hot=button=clipHot=matchHot=wasdown=0;mouse_wheel=0;
+  pbActive?(
+    gmem[61200]=pbNow;
+    embedded?(pbTrack=get_host_placement(pbSlot,pbFlags);gmem[61205]=pbTrack+1;gmem[61206]=pbSlot;);
+  );
+  embedded?gfx_ext_flags=gfx_ext_flags&(-513);
+ ) : (
+ hot=0;
+ mouse_x>=W*.56 && mouse_x<W*.98 && mouse_y>=head && mouse_y<head+5*pitch&&(!embedded||mouse_y<150*W/68) ? hot=1+floor((mouse_y-head)/pitch);
+ footY=rdStart;
+ button=mouse_x>=W*.015&&mouse_x<W*.36&&mouse_y>=footY&&mouse_y<rdEnd;
+ clipHot=mouse_x>=W*.375&&mouse_x<W*.98&&mouse_y>=footY&&mouse_y<rdEnd;
+ // Inline chooser: never suspend REAPER's event loop.
+ clockNow=time_precise();
+ menuRowH=max(1,floor(pitch*2/3));
+ // Palette uses the full panel above the two independent footer controls.
+ panelZone=mouse_x>=0&&mouse_x<W&&mouse_y>=(embedded?head:0)&&mouse_y<(embedded?H:footY);
+ !(mouse_cap&3)?menuHeld=0;
+ // Embedded neutral area passes wheel input to the mixer. The companion
+ // relays only a right click, addressed to the hovered track and FX.
+ rubyPopup=0;
+ embedded && panelZone && gmem[75]>0 && abs(time_precise()-gmem[75])<.18 && gmem[76]==trackno+1 && gmem[77]==fxpos ? (
+   gmem[75]=0;rubyPopup=1;
+ );
+ menuKey=rubyPopup||(mouse_cap&2)||((mouse_cap&9)==9 && !wasdown);
+ (clipHot||panelZone) && menuKey && !menuHeld && !pressClip && !drag ? (
+   menuOpen=!menuOpen;menuHeld=1;tipStart=0;menuAway=0;
+   paletteMenu=panelZone;
+   paletteY=mouse_y;
+ );
+ menuRows=3;
+ paletteMenu?menuRowH=max(1,floor(pitch*.81));
+ menuTop=embedded?(paletteMenu?floor(max(head,min(H-3*menuRowH,paletteY-1.5*menuRowH))):head):paletteMenu?floor(max(0,min(footY-3*menuRowH,paletteY-1.5*menuRowH))):floor(footY)-3*menuRowH;
+ menuHover=mouse_x>=0 && mouse_x<W && mouse_y>=menuTop && mouse_y<menuTop+menuRows*menuRowH ? floor((mouse_y-menuTop)/menuRowH) : -1;
+embedded ? (
+  rubyPass=!(menuOpen||menuHeld||hot||drag||button||clipHot||pressClip||wasdown);
+  gfx_ext_flags=rubyPass?(gfx_ext_flags|512):(gfx_ext_flags&(-513));
+  rubyPass && panelZone ? (
+    gmem[73]=trackno+1;gmem[74]=fxpos;gmem[72]=time_precise();
+  ) : gmem[73]==trackno+1 && gmem[74]==fxpos ? gmem[72]=0;
+ );
+ menuOpen ? (
+   mouse_x<0 || mouse_y<0 || mouse_x>=W || mouse_y>=H ? (
+     menuAway==0?menuAway=clockNow;
+     clockNow-menuAway>.55?menuOpen=0;
+   ):menuAway=0;
+   !menuHeld && (mouse_cap&3) ? (
+     (mouse_cap&1) && menuHover>=0 && paletteMenu ? (
+       slider13!=menuHover?(slider13=menuHover;slider_automate(4096,1););
+     ) : (mouse_cap&1) && menuHover>=0 && menuHover!=slider11 ? (
+       slider11=menuHover;slider_automate(1024,1);
+     );
+     menuOpen=0;menuHeld=1;
+   );
+   hot=0;button=0;clipHot=0;mouse_wheel=0;tipStart=0;
+ );
+ down=(mouse_cap&1)&&!menuHeld;
+ button&&down&&!wasdown?(slider6?(slider6=0;slider_automate(32,1);):(slider7=1-slider7;slider_automate(64,1);););
+ clipHot&&!down&&!mouse_wheel?(tipStart==0?tipStart=clockNow;):tipStart=0;
+ matchHot=slider8&&clipHot&&mouse_x<floor(W*.606)-1;
+ matchHot&&down&&!wasdown?(slider12=1-slider12;slider_automate(2048,1););
+ clipHot&&!matchHot&&down&&!wasdown?(pressClip=1;clipReset=(mouse_cap&16)!=0;startX=mouse_x;startDb=slider9+slider10;moving=0;);
+ pressClip&&down&&(moving||abs(mouse_x-startX)>max(2,W*.018))?(
+  moving=1;
+  ratioX=meterPos(startDb)+(mouse_x-startX)/(W*.351*(mouse_cap&8?6:1));
+  thrSet(meterDb(max(0,min(1,ratioX))),0);
+ );
+ pressClip&&!down?(
+  moving?thrSet(slider9+slider10,1):clipHot?(
+   clipReset?thrSet(0,1):(slider8=1-slider8;slider_automate(128,1););
+  );
+  pressClip=0;moving=0;
+ );
+ clipHot&&mouse_wheel&&!pressClip?(thrSet(slider9+slider10+sign(mouse_wheel)*(mouse_cap&8?.1:.5),1);mouse_wheel=0;);
+down&&!wasdown&&hot?(
+  now=time_precise();
+  now-lasttime<0.30 && lastid==hot ? (
+    adjust(hot,hot==1?0.5:hot==3?2/3:0,1);
+    lastid=0;
+  ):(
+    drag=hot; base=norm(drag); oldy=mouse_y;oldx=mouse_x; lastid=hot; lasttime=now;
+  );
+);
+drag ? (
+  down?(
+    oldy!=mouse_y || (oldx!=mouse_x)?(
+      base=max(0,min(1,base+(abs(mouse_x-oldx)>abs(oldy-mouse_y)?mouse_x-oldx:oldy-mouse_y)/(max(110*gfx_ext_retina,rad*3)*(mouse_cap&8?6:1))));
+      adjust(drag,base,0);oldx=mouse_x; oldy=mouse_y;
+    );
+  ):(slider_automate(2^(drag-1),1);drag=0;);
+);
+wasdown=down;
+ );
+// Advertise only a live embedded knob. The optional ReaScript leaves all other wheel events alone.
+embedded ? (
+  trackno=get_host_placement(fxpos,chainflags);
+// Signal visible active clippers to the optional local redraw helper.
+ !chainflags && (slider8||pbActive) && trackno>=-1 && trackno<32767 ? (
+  gmem[200+trackno+1]=time_precise();gmem[99]=time_precise();
+ );
+hintKey=matchHot?9:button?(slider6?8:6):clipHot?7:hot;
+ (!chainflags) && hintKey && !drag && !(mouse_cap&3) && mouse_wheel==0 && mouse_x>=0 && mouse_y>=0 && mouse_x<rubyFace && mouse_y<gfx_h ? (
+  gmem[70]=slider9+slider10;gmem[66]=hintKey;gmem[67]=trackno+1;gmem[68]=fxpos;gmem[69]=time_precise();
+ );
+  ((hot||clipHot) && !drag && !chainflags && mouse_x>=0 && mouse_y>=0) ? (
+    gmem[1]=trackno; gmem[2]=fxpos; gmem[3]=clipHot?7:hot; gmem[4]=mouse_cap;
+    gmem[0]=time_precise(); published=1;
+  ) : published ? (
+    gmem[1]==trackno && gmem[2]==fxpos ? gmem[3]=0;
+    published=0;
+  );
+);
+mouse_wheel!=0 ? (
+  hot&&!drag?adjust(hot,norm(hot)+sign(mouse_wheel)/(mouse_cap&8?(hot==1?240:hot==2?136:hot==3?150:hot==4?211:100):(hot==1?48:hot==2?68:hot==3?75:hot==4?211/5:50)),1);
+  mouse_wheel=0;
+);
+function roller(x,y,w,h,v,glow,tint) local(blendAmt,cr,cg,cb,strength,px,py,ww,hh,j,t,z,u,br,phi,gap,light,xx,zz,yy,kk,aa,bb,x1,x2,x3,groove,ind,phase,ca,sa,avg,rc,gc,bc) (
+ px=floor(x);py=floor(y);ww=floor(w);hh=floor(h);
+ retroWarm ? (panel(px-2,py-2,ww+4,hh+5,0x63564a);) : (panel(px-2,py-2,ww+4,hh+5,wild?0x62277c:0x48494d););
+ retroWarm ? (panel(px-2,py-2,ww+4,hh+4,0x090d10);) : (panel(px-2,py-2,ww+4,hh+4,0x0c0d0f););
+ panel(px,py,ww,hh,0x141414);
+ cr=((tint>>16)&255)/255;cg=((tint>>8)&255)/255;cb=(tint&255)/255;
+  retroWarm ? (blendAmt=.73+.19*glow;) : (blendAmt=.94+.06*glow;);
+  cr=1+(cr-1)*blendAmt;
+  retroWarm ? (cg=.906+(cg-.906)*blendAmt;) : (cg=.97+(cg-.97)*blendAmt;);
+  retroWarm ? (cb=.746+(cb-.746)*blendAmt;) : (cb=.98+(cb-.98)*blendAmt;);
+ // Project the face of a vertical cylinder into the slot.
+ j=0;loop(ww,
+  t=(j+.5)*2/ww-1;z=sqrt(max(0,1-t*t));
+  br=.15+.72*z*z+.12*exp(-sqr((t+.23)*4));
+  retroWarm ? (strength=.92+.32*glow-.26*z*z;) : (strength=.98-.10*z*z-.12*glow;);
+  wild ? (
+   // Iridescent metal, with the original diamond cuts and fixed specular light.
+   phase=t*1.45+.32*sin(4*t-5*v);
+   ca=cos(phase);sa=sin(phase)*.57735;avg=(cr+cg+cb)/3;
+   rc=avg+(cr-avg)*ca+(cb-cg)*sa;
+   gc=avg+(cg-avg)*ca+(cr-cb)*sa;
+   bc=avg+(cb-avg)*ca+(cg-cr)*sa;
+   gfx_set(br*(.05+max(0,rc)+.14*glow),br*(.05+max(0,gc)+.14*glow),br*(.05+max(0,bc)+.14*glow),1);
+  ) : gfx_set(br*(1+(cr-1)*strength+.09*glow),br*(1+(cg-1)*strength+.09*glow),br*(1+(cb-1)*strength+.09*glow),1);
+  gfx_rect(px+j,py,1,hh);
+  j+=1;
+ );
+ gap=$pi/11;
+ phi=v*19;
+ kk=0;loop(4,
+  aa=phi+kk*.5;
+  yy=py+1+kk*(hh-2)*.25;
+  bb=yy+(hh-2)*.25;
+  j=-1;loop(13,
+   u=(aa-floor(aa)+j)*gap-$pi*.5;
+   x1=px+ww*.5*(1+sin(max(-$pi*.5,min($pi*.5,u))));
+   x2=px+ww*.5*(1+sin(max(-$pi*.5,min($pi*.5,u+gap*.5))));
+   x3=px+ww*.5*(1+sin(max(-$pi*.5,min($pi*.5,u+gap))));
+   zz=max(0,cos(u+gap*.5));
+   x3-x1>1?(
+    gfx_set(cr*.23,cg*.23,cb*.23,.47);gfx_triangle(x1,yy,x2,bb,x3,yy);
+    retroWarm ? (gfx_set(.78+cr*.22,.78+cg*.22,.78+cb*.22,zz*.94);gfx_line(x1,yy,x2,bb,1);) : (gfx_set(.33+cr*.67,.33+cg*.67,.33+cb*.67,zz*.94);gfx_line(x1,yy,x2,bb,1););
+    gfx_set(cr*.12,cg*.12,cb*.12,.88);gfx_line(x2,bb,x3,yy,1);
+   );
+   j+=1;
+  );kk+=1;
+ );
+ retroWarm ? (gfx_set(.09,.055,.022,.32);gfx_rect(px,py+hh*.7,ww,hh*.30);) : (gfx_set(.06,.06,.08,.32);gfx_rect(px,py+hh*.7,ww,hh*.30););
+ retroWarm ? (gfx_set(.08,.04,.015,.42);gfx_rect(px,py+hh-2,ww,2);) : (gfx_set(.045,.045,.06,.42);gfx_rect(px,py+hh-2,ww,2););
+ retroWarm ? (gfx_set(1,.97,.83,.48);gfx_rect(px,py+1,ww,1);) : (gfx_set(1,1,1,.44);gfx_rect(px,py+1,ww,1););
+);
+// One private image per wheel. Only the label, value and meter redraw on idle frames.
+// Slots 200/220/240 hold position, velocity and hover. 260/280 hold cached keys.
+function wheel(id,x,y,w,h,v,glow,tint) local(iw,ih,ow,oh,img,dest,mode) (
+ iw=floor(w)+4;ih=floor(h)+5;
+ img=id+14;
+ gfx_getimgdim(img,ow,oh);
+ ow!=iw || oh!=ih ? (
+  gfx_setimgdim(img,iw,ih);
+  260[id]=-1;
+ );
+ abs(v-260[id])>.00001 || abs(glow-280[id])>.001 || !readyUI || paletteDirty ? (
+  dest=gfx_dest;gfx_dest=img;
+  retroWarm ? (panel(0,0,iw,ih,0x222324);) : (panel(0,0,iw,ih,wild?0x140921:0x212225););
+  roller(2,2,w,h,v,glow,tint);
+  gfx_dest=dest;
+  260[id]=v;280[id]=glow;
+ );
+ mode=gfx_mode;gfx_mode=2;gfx_a=1;
+ gfx_x=floor(x)-2;gfx_y=floor(y)-2;
+ gfx_blit(img,1,0);
+ gfx_mode=mode;
+);
+function strips() local(labelTone,hue,lit,foot,idx,ty,amount,active,fade,dt,stamp,speed,motion,delta,dtau,fxw,fh,level,k) (
+ stamp=time_precise();dt=min(.07,max(.001,stamp-uiTime));uiTime=stamp;
+ foot=rdStart;
+ retroWarm ? (panel(0,0,W,H,0x222324);) : (gfx_gradrect(0,0,W,H,.158,.162,.172,1,0,0,0,0,-.045/max(H,1),-.045/max(H,1),-.045/max(H,1),0););
+ retroWarm ? (!embedded&&head>0?txt(W*.5,head*.5,head*.52,W*.89,0xffe3ba,"RUBY   BUS INPUT");) : (!embedded&&head>0?txt(W*.5,head*.5,head*.52,W*.89,(wild?0x4bffe0:0x94ceea),"RUBY   BUS INPUT"););
+ idx=1;loop(5,
+  ty=head+(idx-1)*pitch;
+  active=(drag?drag:hot)==idx;
+  amount=norm(idx);
+  !readyUI?(200[idx]=amount;220[idx]=0;);
+  // Slower visual settling for wheel steps, direct response while dragging.
+  dtau=drag==idx?45:13.5;
+  speed=exp(-dtau*dt);
+  delta=200[idx]-amount;
+  motion=220[idx]+delta*dtau;
+  200[idx]=amount+(delta+motion*dt)*speed;
+  220[idx]=(220[idx]-motion*dtau*dt)*speed;
+  240[idx]+=(active-240[idx])*(1-exp(-dt*26));
+  fade=240[idx];
+  retroWarm ? (panel(0,ty,W,1,0x131415);) : (panel(0,ty,W,1,0x111214););
+  retroWarm ? (panel(0,ty+1,W,1,0x303031);) : (panel(0,ty+1,W,1,0x303135););
+  retroWarm ? (hue=(idx==1?0xffb35b:idx==2?0xe8d6b9:idx==3?0xe8d6b9:idx==4?0xe8d6b9:0xf39338);) : (hue=idx==1?0x4266dc:idx==5?0xd5433e:0xbec2cb;);
+  retroWarm ? (lit=0xffdcaa;) : (lit=0xffc167;);
+  retroWarm ? (labelTone=0xeebd84;) : (labelTone=0x99d4f2;);
+  wild?(
+   hue=idx==1?0xff74d5:idx==2?0x51fff2:idx==3?0xedff55:idx==4?0xbd99ff:0xff925c;
+   labelTone=hue;lit=0xffffff;
+   panel(0,ty,W,pitch,0x140921);
+   panel(0,ty,W,1,0x6e2392);
+   panel(0,ty+1,1,pitch-2,hue); 
+   gfx_a=1;
+  );
+  lowerFont=1;
+  txt(W*.268,ty+pitch*.252,min(pitch*.503,W*.146),W*.496,active?lit:labelTone,idx==1?"TRIM":idx==2?"HPF":idx==3?"WIDTH":idx==4?"MONO LO":"DRIVE");
+  lowerFont=0;
+  idx==1?sprintf(#val,"%+.1f",slider1):
+  idx==2?(slider2<15?strcpy(#val,"OFF"):sprintf(#val,"%.0f",slider2);):
+  idx==4?(slider4<40?strcpy(#val,"OFF"):sprintf(#val,"%.0f",slider4);):
+  sprintf(#val,"%.0f%%",slider(idx));
+  retroWarm ? (txt(W*.268,ty+pitch*.732,min(pitch*.59,W*.176),W*.496,active?0xffbb62:0xfff1d9,#val);) : (txt(W*.268,ty+pitch*.732,min(pitch*.59,W*.176),W*.496,wild?(active?hue:0xfff5ff):active?0xffc167:0xfff1d9,#val););
+  fh=min(W*.177,pitch*.535);
+  wheel(idx,W*.56,ty+pitch*(idx==5?.618:.50)-fh*.5,W*.40,fh,200[idx],fade,hue);
+  idx+=1;
+ );
+ readyUI=1;
+ retroWarm ? (panel(0,foot,W,rdSize,0x191a1b);) : (panel(0,foot,W,rdSize,(wild?0x0f051b:0x191a1d)););
+ footerFont=1;
+ retroWarm ? (panel(W*.017,foot+(rdSize)*.10,W*.343,(rdSize)*.8,slider6?0xffad50:slider7?0xf1c889:button?0x545455:0x363638);) : (panel(W*.017,foot+(rdSize)*.10,W*.343,(rdSize)*.8,slider6?0xffad50:slider7?(button?(wild?0x903caa:0x345977):(wild?0x6a2084:0x223e57)):button?(wild?0x642a79:0x47494c):(wild?0x38154e:0x2c2d30)););
+ retroWarm ? (txt(W*.188,foot+(rdSize)*.5,min((rdSize)*.61,W*.11),W*.286,(slider6||slider7)?0x13232a:0xffebcf,slider6?"MONO":"FLIP");) : (txt(W*.188,foot+(rdSize)*.5,min((rdSize)*.61,W*.11),W*.286,slider6?0x13232a:slider7?(wild?0x74fff8:0xb9e7ff):0xffebcf,slider6?"MONO":"FLIP"););
+ topY=floor(foot+(rdSize)*.1);bh=floor((rdSize)*.8);
+ bx=floor(W*.375);bw=floor(W*.98)-bx;
+ retroWarm ? (panel(bx,topY,bw,bh,clipHot?0x545455:0x363638);) : (panel(bx,topY,bw,bh,clipHot?(wild?0x642a79:0x47494c):(wild?0x38154e:0x2c2d30)););
+ rawFrame=framePeak;liveCut=20*log10(max(1,frameRatio));shownIn=max(rawFrame,peak);shownGR=heldDb;
+  barTarget=meterPos(20*log10(max(shownIn,.000001)));
+  barVisual+=(barTarget-barVisual)*(1-exp(-dt*(barTarget>barVisual?75:18)));
+  !slider8?(barVisual=0;burnScale=0;);
+ frameAck+=1;
+ slider8?(
+  // Bound text, blade and all particles to the CLIP button.
+  clipLeft=bx;clipTop=topY;clipDest=gfx_dest;clipMode=gfx_mode;
+  gfx_getimgdim(13,clipIW,clipIH);
+  clipIW!=bw||clipIH!=bh ? gfx_setimgdim(13,max(1,bw),max(1,bh));
+  gfx_dest=13;gfx_mode=0;bx=topY=0;clipText=1;
+  mx=floor(W*.606);mw=floor(W*.957)-mx;mx-=clipLeft;my=topY+floor(bh*.191);mh=max(3,floor(bh*.618));
+  blade=floor(mw*meterPos(slider9+slider10)+.5);
+  litW=floor(mw*barVisual+.5);
+  // Track the raw frame maximum, independent of the amber envelope.
+  hitClip=rawFrame>10^((slider9+slider10)/20);
+
+  burnNow=hitClip?min(mw,max(blade+1.5,mw*meterPos(20*log10(max(rawFrame,.000001))))):blade;
+  // Threshold edits move the emitter without restarting its clock or particles.
+  burnReset=burnScale!=mw || lastStyle!=slider11;lastStyle=slider11;
+  burnScale=mw;
+  burnDt=max(.001,clockNow-burnTime);burnTime=clockNow;
+  coolMeter=!retroWarm&&!wild;
+  panel(bx,topY,bw,bh,retroWarm?(clipHot?0xffbe65:0xa77642):wild?(clipHot?0xec68ff:0x8733ab):(clipHot?0x93c9ea:0x395366));
+  panel(bx+1,topY+1,bw-2,bh-2,retroWarm?0x251e18:wild?0x160d23:0x131b22);
+  readoutColor=retroWarm?(slider12?(matchHot?0xffd994:0xffbe65):(matchHot?0x79512c:0x50351e)):
+    wild?(slider12?(matchHot?0xcefff7:0x4bffe0):(clipHot?0x713388:0x411753)):
+    (slider12?(matchHot?0xc5eaff:0x94ceea):(matchHot?0x31536b:0x1c3040));
+  panel(bx+1,topY+1,mx-bx-4,bh-2,readoutColor);
+  sprintf(#cut,"%.1f",shownGR);
+  retroWarm ? (txt((bx+mx-3)*.5,topY+bh*.49,min((rdSize)*.65,W*.12),mx-bx-5,slider12?0x281709:0xffda92,#cut);) : (txt((bx+mx-3)*.5,topY+bh*.49,min((rdSize)*.65,W*.12),mx-bx-7,slider12?0x102131:(wild?0x74fff8:0xb9e7ff),#cut););
+  panel(mx-1,my-1,mw+2,mh+2,0x100e0d);
+  retroWarm ? (panel(mx,my,mw,mh,0x392d21);) : (panel(mx,my,mw,mh,coolMeter?0x162b39:0x191c21););
+  segWidth=min(litW,blade);
+  wild?(
+    acidPhase=clockNow*2.9;
+    acidIdx=0;
+    loop(12,
+      acidL=floor(mw*acidIdx/12);
+      acidW=min(segWidth,floor(mw*(acidIdx+1)/12))-acidL;
+      acidW>0?(
+        acidP=acidPhase-acidIdx*.61;
+        gfx_set(.54+.46*cos(acidP),.54+.46*cos(acidP-2.0944),.54+.46*cos(acidP+2.0944),1);
+        gfx_rect(mx+acidL,my,acidW,mh);
+        gfx_set(1,1,1,.37);gfx_rect(mx+acidL,my,acidW,max(1,floor(mh*.25)));
+      );
+      acidIdx+=1;
+    );
+  ):(
+    panel(mx,my,segWidth,mh,coolMeter?0x529bc4:0xe69939);
+    panel(mx,my,segWidth,max(1,mh*.30),coolMeter?0xa6ddfa:0xffca6a);
+  );
+  // Flame front and independent ballistic fragments, confined to the cut side.
+  // A soft shoulder can shave peaks before they reach the nominal blade.
+  slider11>=.5?(
+    hitClip=liveCut>.12;
+    burnNow=hitClip?min(mw,max(blade+1.5,blade+mw*liveCut/30)):blade;
+  );
+  fireRoom=mw-blade;
+  clipEmitterX=mx+blade;
+  roomUnit=min(1,fireRoom/max(1,mh*1.45));
+  roomSpan=max(0,fireRoom-1.5);
+  // Compress the visual throw into the space available. Never move the blade.
+  driveReach=hitClip?max(0,burnNow-blade):0;
+  burnNow=blade+(hitClip?min(roomSpan,(.22+.78*(1-exp(-liveCut/5)))*roomSpan*.72+min(roomSpan,driveReach)*.28):0);
+  rimFlash=max(hitClip?min(1,.33+liveCut*.2):0,burnReset?0:rimFlash*exp(-burnDt/.13));
+  fireRoom>0?panel(clipEmitterX,my,fireRoom,mh,coolMeter?0x08131e:0x160d12);
+  coolMeter?(
+    // API Cool. Normalized positions follow the free space as the threshold moves.
+    burnReset || burnDt>.8 || !iceWasCool ? (iceEnergy=0;icePrev=0;iceBlast=0;iceStamp=0;iceSlot=0;memset(4000,0,32););
+    iceHard=slider11<.5;iceCrystal=slider11>1.5;
+    iceInput=hitClip?min(1,sqrt(liveCut/7)):0;
+    iceEnergy=max(iceInput,iceEnergy*exp(-burnDt/(iceHard?.13:iceCrystal?.33:.26)));
+    iceHard && iceInput>.04 && ((iceInput>icePrev+.12 && clockNow-iceStart>.05) || clockNow-iceStart>.14+.058*sin(iceSeed))?(
+      iceStart=clockNow;iceBlast=iceInput;iceSeed=sin(clockNow*313)*10;
+    );
+    // Short bursts on impact, then independent coasting even during silence.
+    !iceHard && iceInput>.035 && (clockNow-iceStamp>(iceCrystal?.24:.162) || (iceInput>icePrev+.11 && clockNow-iceStamp>.092))?(
+      iceStamp=clockNow;iceRef=4000+4*iceSlot;
+      iceRef[0]=clockNow;iceRef[1]=iceInput;iceRef[2]=sin(clockNow*379)*9;
+      iceRef[3]=iceCrystal?1.14:.63;iceSlot=(iceSlot+1)%8;
+    );
+    icePrev=iceInput;
+    iceSpan=max(0,fireRoom-2);iceX=clipEmitterX+1;
+    iceSpan>1 && (iceHard?iceEnergy>.025:clockNow-iceStamp<1.15)?(
+      iceHard?(
+        iceAge=min(1,(clockNow-iceStart)/.25);
+        iceI=0;
+        loop(6+floor(5*iceBlast+2*sin(iceSeed)),
+          icePhase=iceSeed+iceI*2.39996;
+          iceT=min(1,iceAge*(1+.33*cos(icePhase)));
+          iceDx=iceSpan*(1-(1-iceT)^3)*(.59+.35*sin(icePhase*3.4))*(.53+.47*iceBlast);
+          iceDy=mh*(.46+(.32+.09*cos(iceSeed))*sin(icePhase)*sqrt(iceT)+.19*sin(iceSeed*3)*iceT+.34*iceT*iceT);
+          iceR=min(min(iceDx,iceSpan-iceDx),min(min(iceDy,mh-iceDy),mh*(.06+.085*(iceI%3==0))*(1-iceT*.6)));
+          iceR>.36?(
+            icePx=iceX+iceDx;icePy=my+iceDy;
+            gfx_set(.31,.73,1,(1-iceT)*iceBlast);
+            gfx_triangle(icePx-iceR,icePy+iceR*.55,icePx+iceR,icePy-iceR,icePx+iceR*.47,icePy+iceR);
+            gfx_set(.87,.98,1,(1-iceT*iceT)*sqrt(iceBlast));
+            gfx_line(icePx-iceR,icePy+iceR*.55,icePx+iceR,icePy-iceR,1);
+          );
+          iceI+=1;
+        );
+      ):(
+        iceRef=4000;
+        loop(8,
+          iceRef[0]>0 && clockNow-iceRef[0]<iceRef[3]?(
+            iceT=(clockNow-iceRef[0])/iceRef[3];
+            icePwr=iceRef[1];iceSeed2=iceRef[2];
+            iceI=0;
+            loop(iceCrystal?2:7,
+              icePhase=iceSeed2+iceI*2.4;
+              iceTravel=1-(1-iceT)^(iceCrystal?2.6:2);
+              iceDx=iceSpan*(.52+.44*icePwr)*iceTravel*(iceCrystal?.71+.25*sin(icePhase):.32+.103*iceI);
+              iceDy=mh*(.5+iceTravel*(iceCrystal?(.27*sin(icePhase)+.096*sin(iceT*7+icePhase)-.15+.28*iceT):(.20*sin(icePhase+iceT*3)-.15*iceT)));
+              icePx=iceX+iceDx;icePy=my+iceDy;
+              iceEdge=min(min(iceDx+.5,iceSpan-iceDx+.5),min(iceDy,mh-iceDy));
+              iceA=sqrt(icePwr)*(1-iceT*iceT);
+              iceCrystal?(
+                iceR=min(iceEdge,mh*(.064+.071*(.5+.5*cos(icePhase+iceT*10))));
+                iceR>.32?(
+                  gfx_set(.28,.73,1,.26*iceA);gfx_circle(icePx,icePy,min(iceEdge,iceR*1.5),1,1);
+                  gfx_set(.68,.91,1,.83*iceA);gfx_line(icePx-iceR,icePy,icePx+iceR,icePy,1);
+                  gfx_line(icePx,icePy-iceR,icePx,icePy+iceR,1);
+                  gfx_set(1,1,1,iceA);gfx_rect(floor(icePx),floor(icePy),1,1);
+                );
+              ):(
+                iceR=min(iceEdge,mh*(.092+.31*sqrt(iceT))*(.85+.15*cos(icePhase)));
+                iceR>.3?(
+                  gfx_set(.29,.62,.85,iceA*.15);gfx_circle(icePx,icePy,iceR,1,1);
+                  gfx_set(.64,.85,.96,iceA*.15);gfx_circle(icePx,icePy,iceR*.72,1,1);
+                  gfx_set(.82,.96,1,iceA*.1);gfx_circle(icePx,icePy,iceR*.44,1,1);
+                );
+              );
+              iceI+=1;
+            );
+          );
+          iceRef+=4;
+        );
+      );
+    );
+  ):(
+  slider11<.5 ? (
+  burnReset || burnDt>.8 ? (
+    memset(2000,0,384);fireSlot=0;fireLast=0;firePower=0;fireSpan=0;
+  );
+  fireOver=burnNow-blade;
+  rubySpray=retroWarm;
+  firePulse=hitClip && (fireLast<=0 || fireOver>fireLast+mw*.045);
+  fireLast=fireOver;
+  hitClip?(
+    firePower=1;
+    fireSpan=max(fireOver,fireSpan*exp(-burnDt*8));
+    firePulse || clockNow-fireSpawn>.046 ? (
+      fireSpawn=clockNow;
+      fireN=firePulse?floor(4+19*roomUnit):floor(1+4*roomUnit);
+      // A few long streaks lead the fan. Keep the rest near the blade.
+      rubySpray?(sprayKick=min(1,sqrt(liveCut/8));sprayIdx=0;sprayTilt=.24*rand(1)-.12;);
+      loop(fireN,
+        firePtr=2000+fireSlot*6;
+        firePtr[0]=clockNow;
+        firePtr[1]=.16+rand(1)*.27;
+        firePtr[2]=(.19+rand(1)*.62)*min(roomSpan,max(4,fireOver))/max(1,roomSpan);
+        firePtr[3]=rand(1)-.5;
+        firePtr[4]=rand(6.28);
+        firePtr[5]=.55+rand(1)*.45;
+        rubySpray?(
+          firePtr[1]=.195+rand(1)*.16;
+          firePtr[2]=(sprayIdx%4==0?.83+rand(1)*.16:.21+rand(1)*.57)*(.68+.32*sprayKick);
+          firePtr[3]=sprayTilt+(sprayIdx%4==0?-.38+rand(1)*.41:rand(1)-.54);
+          sprayIdx+=1;
+        );
+        fireSlot=(fireSlot+1)%64;
+      );
+    );
+  ):firePower*=exp(-burnDt*10);
+  fireRoom>2?(
+    firePower>.012?(
+      fireY=0;
+      loop(mh,
+        fy=(fireY+.5)/mh;
+        waveA=sin(17*fy+clockNow*16+sin(8*fy-clockNow*9));
+        waveB=sin(32*fy-clockNow*23+waveA);
+        fireLen=min(fireRoom,max(3,fireSpan*.62)*(.5+.21*waveA+.14*waveB+.12*sin(fy*7-clockNow*11))*sin(fy*$pi)^.38);
+        fireLen>1?(
+          wild?(gfx_gradrect(clipEmitterX,my+fireY,fireLen,1,.54,1,.03,.98*firePower,-.5/fireLen,-.34/fireLen,.24/fireLen,-.58*firePower/fireLen);):(gfx_gradrect(clipEmitterX,my+fireY,fireLen,1,.95,.085,.08,.95*firePower,-.48/fireLen,-.05/fireLen,.01/fireLen,-.63*firePower/fireLen););
+          wild?(gfx_set(.77,1,.05,.85*firePower);):(gfx_set(.99,.18,.12,.64*firePower););
+          gfx_rect(clipEmitterX,my+fireY,max(1,floor(fireLen*.30)),1);
+        );
+        fireY+=1;
+      );
+    );
+    firePtr=2000;
+    loop(64,
+      firePtr[0]>0?(
+        ageF=(clockNow-firePtr[0])/firePtr[1];
+        ageF>=1?firePtr[0]=0:(
+          travelF=1-(1-ageF)^3;
+          dustX=1+firePtr[2]*roomSpan*travelF;
+          dustY=mh*(.36+firePtr[3]*(.22+.48*travelF)+.34*travelF+.56*ageF*ageF+.035*sin(firePtr[4]+ageF*7));
+          rubySpray?(
+            // Ballistic motion with a common origin and delayed gravity.
+            travelF=ageF*(1.8-.8*ageF);
+            dustX=1+firePtr[2]*roomSpan*travelF;
+            dustY=mh*(.48+firePtr[3]*1.58*ageF+.55*ageF*ageF);
+          );
+          dustX<fireRoom-1 && dustY>=1 && dustY<mh-1?(
+            dustA=firePtr[5]*(1-ageF*ageF);
+            dustR=min(min(dustX,fireRoom-dustX),min(dustY,mh-dustY));
+            dropR=min(dustR,max(.55,mh*(.05+.10*(firePtr[5]>.85))*(.50+.50*roomUnit)*(1-.62*ageF)));
+            jetLen=min(dustX-1,mh*.31*(1-travelF));
+            wild?(gfx_set(.08,.94,.18,.97*dustA);):(gfx_set(.65,.008,.04,.91*dustA););
+            rubySpray?(
+              sprayTail=max(0,ageF-.105);
+              sprayBack=1+firePtr[2]*roomSpan*sprayTail*(1.8-.8*sprayTail);
+              sprayY=mh*(.48+firePtr[3]*1.58*sprayTail+.55*sprayTail*sprayTail);
+              gfx_set(.89,.014,.038,dustA*.91);
+              gfx_line(clipEmitterX+dustX,my+dustY,clipEmitterX+sprayBack,my+max(1,min(mh-1,sprayY)),1);
+            ):
+            gfx_line(clipEmitterX+dustX,my+dustY,clipEmitterX+dustX-jetLen,my+max(1,dustY-jetLen*(.42+.35*firePtr[3])),1);
+            gfx_circle(clipEmitterX+dustX,my+dustY,dropR,1,1);
+            wild?(gfx_set(.7,1,.03,dustA);):(gfx_set(.99,.025+.09*(1-ageF),.07,dustA););
+            gfx_circle(clipEmitterX+dustX,my+dustY-dropR*.24,dropR*.61,1,1);
+          );
+        );
+      );
+      firePtr+=6;
+    );
+  );
+  ) : (
+    // Ignite lifts smoke. Ember lifts from the blade and drifts along a shared draft.
+    burnReset || burnDt>.9 ? (
+      memset(3000,0,384);sparkHead=0;fuel=0;reach=0;lastCut=0;warmth=0;sparkStamp=0;
+    );
+    softView=slider11>=1.5;
+    strengthF=hitClip?min(1,sqrt(liveCut/9)):0;
+    pulseF=liveCut>lastCut+1;
+    lastCut=liveCut;
+    fuel=max(strengthF,fuel*exp(-burnDt/.235));
+
+    reach=max(burnNow-blade,reach*exp(-burnDt/.35));
+    warmth+=(fuel-warmth)*(1-exp(-burnDt/(fuel>warmth?.105:.48)));
+    softView?(
+      fuel>.07 && clockNow-sparkStamp>.33-.12*roomUnit-.10*warmth && fireRoom>3?(
+        sparkStamp=clockNow;
+        sp=3000+sparkHead*6;
+        sp[0]=clockNow;sp[1]=1.38+rand(1)*.98;
+        sp[2]=(.54+.44*rand(1))*(.68+.32*warmth);
+        sp[3]=rand(1);sp[4]=rand(6.28);sp[5]=.36+.64*fuel;
+        sparkHead=(sparkHead+1)%64;
+      );
+    ):hitClip && (pulseF||clockNow-sparkStamp>.053)?(
+      sparkStamp=clockNow;
+      loop(fireRoom<8?1:2,
+        sp=3000+sparkHead*6;
+        sp[0]=clockNow;sp[1]=.32+rand(1)*.52;
+        sp[2]=min(roomSpan,max(2,reach))*(.25+.69*rand(1))/max(1,roomSpan);
+        sp[3]=.26+.78*rand(1);sp[4]=rand(6.28);sp[5]=strengthF;
+        sparkHead=(sparkHead+1)%64;
+      );
+    );
+    fireRoom>2?(
+      sp=3000;
+      loop(64,
+        sp[0]>0?(
+          life=(clockNow-sp[0])/sp[1];
+          life>=1?sp[0]=0:(
+            softView?(
+              // The draft swells mid-flight, then lets the ember settle.
+              eddy=sin($pi*life);
+              breeze=sin(clockNow*3.6+sp[4]*.46);
+              drift=life*(1.45-.45*life)+eddy*(.045*breeze+.027*sin(sp[4]+life*8));
+              sx=1.1+max(0,fireRoom-2.5)*sp[2]*drift;
+              sy=mh*(.43+.39*sp[3]-.26*eddy+.095*life*life
+                     +eddy*(.075*sin(sp[4]+life*6)+.044*breeze));
+              sa=(.78+.22*sin(sp[4]+life*8))*(.53+.47*sp[5])*(1-life^2.6);
+            ):(
+              sx=1+sp[2]*roomSpan*(1-(1-life)^2)+sin(sp[4]+life*6)*life*mh*.1;
+              sy=mh*(.88-sp[3]*(life+.23));
+              sa=sqrt((1-life)*sp[5]);
+            );
+            sr=min(min(sx,fireRoom-sx),min(sy,mh-sy));
+            sr>.6?(
+              softView?(
+                wild?(gfx_set(.16,1,.24,.42*sa);):(gfx_set(.83,.15,.012,.23*sa););
+                gfx_circle(clipEmitterX+sx,my+sy,min(sr,mh*.18*(.42+.58*roomUnit)),1,1);
+                wild?(gfx_set(.48+.46*cos(sp[4]+life*5),1,.49+.48*sin(sp[4]+life*5),sa);):(gfx_set(1,.34+.35*sa,.062+.16*sa,sa););
+                gfx_circle(clipEmitterX+sx,my+sy,min(sr,max(.56,mh*(.039+.041*sp[3]))),1,1);
+              ):(
+                wild?(gfx_set(.28,1,.67,sa*.3);):(gfx_set(.70,.64,.61,sa*.21););
+                gfx_circle(clipEmitterX+sx,my+sy,min(sr,mh*(.10+.20*life)),1,1);
+              );
+            );
+          );
+        );
+        sp+=6;
+      );
+      !softView && fuel>.02?(
+        fc=1;
+        loop(min(fireRoom-1,ceil(reach)+1),
+          fxp=(fc-.65)/max(2,reach);
+          flick=.73+.20*sin(16*fxp-clockNow*19+sin(clockNow*7))+.15*sin(29*fxp-clockNow*12);
+          fhgt=min(mh,max(1,ceil(mh*fuel*flick*sqrt(max(0,1-fxp)))));
+          wild?(gfx_gradrect(clipEmitterX+fc,my+mh-fhgt,1,fhgt,.016,.95,.36,.56*fuel,0,0,0,0,.79/fhgt,.05/fhgt,-.31/fhgt,.44*fuel/fhgt);):(gfx_gradrect(clipEmitterX+fc,my+mh-fhgt,1,fhgt,.9,.04,.004,.38*fuel,
+            0,0,0,0,.18/fhgt,.79/fhgt,.095/fhgt,.6*fuel/fhgt););
+          fc+=1;
+        );
+      );
+    );
+  );
+  );
+  iceWasCool=coolMeter;
+  tick=1;loop(11,
+   floor(mw*tick/12)<blade?(gfx_set(.08,.045,.02,.48);gfx_rect(mx+floor(mw*tick/12),my,1,mh);)
+   : !coolMeter && slider11>=.5?(gfx_set(.045,.015,.024,.68);gfx_rect(mx+floor(mw*tick/12),my,1,mh););
+   tick+=1;
+  );
+  panel(mx+blade-1,my-2,max(2,W*.013),mh+4,coolMeter?0xe2f6ff:0xfff7dc);
+  fireRoom<6 && rimFlash>.01?(
+    ink(coolMeter?0x7edcff:wild?0x92ff14:slider11<.5?0xe83033:slider11<1.5?0xff791b:0xe4a350);
+    gfx_a=rimFlash*(1-fireRoom/6);
+    gfx_rect(mx+blade-1,my,max(2,fireRoom+1),mh);
+    gfx_a=1;
+  );
+  clipText=0;bx=clipLeft;topY=clipTop;mx+=bx;my+=topY;
+  gfx_dest=clipDest;gfx_mode=6;gfx_a=1;
+  gfx_blit(13,1,0,0,0,bw,bh,bx,topY,bw,bh);
+  gfx_mode=clipMode;
+ ):txt(W*.677,foot+(rdSize)*.5,min((rdSize)*.61,W*.11),W*.5,0xffebcf,"CLIP");
+ !embedded&&tipStart&&clockNow-tipStart>.7?(
+  matchHot?strcpy(#tip,slider12?"Auto Gain ON":"Auto Gain OFF"):sprintf(#tip,"%.1f dBFS",slider9+slider10);
+  panel(W*.38,(embedded?head:foot-pitch*.60),W*.60,pitch*.58,0x0c1319);
+  txt(W*.68,(embedded?head+pitch*.29:foot-pitch*.31),pitch*.4,W*.57,0xffebcf,#tip);
+ );
+ footerFont=0;
+ level=min(11,log(1+meter*160)*2.6);
+ k=0;loop(11,
+  retroWarm ? (panel(floor(W*(.56+k*.0365)),floor((embedded?H:foot)-pitch*.90),max(1,floor(W*.031)),max(2,floor(pitch*.138)),k<level?(k>8?0xff7335:(wild?0xff54b6:0xffbd57)):0x654836);k+=1;) : (panel(floor(W*(.56+k*.0365)),floor((embedded?H:foot)-pitch*.90),max(1,floor(W*.031)),max(2,floor(pitch*.138)),k<level?(k>8?0xff7335:(wild?0xff54b6:0xffbd57)):(wild?0x492456:0x543e30));k+=1;);
+ );
+);
+pbActive||pbClosing?pbPlay():(
+wild=slider13>=1.5;retroWarm=slider13==1;
+paletteDirty=slider13!=previousPalette;
+strips();
+previousPalette=slider13;
+
+
+menuOpen ? (
+  menuIdx=0;
+  loop(menuRows,
+    menuY=menuTop+menuIdx*menuRowH;
+    menuActive=(paletteMenu?slider13:slider11)==menuIdx;
+    menuColor=paletteMenu?(menuIdx==2?0xff66dc:menuIdx?0xffba69:0x98d7ff):menuIdx==0?0xff5043:menuIdx==1?0xff913f:0xe3af70;
+    panel(0,menuY,W,menuRowH,0x0e1012);
+    panel(1,menuY+1,W-2,menuRowH-1,menuHover==menuIdx?0x414345:menuActive?(paletteMenu&&menuIdx==2?0x411844:paletteMenu&&!menuIdx?0x223e57:0x322d27):0x1d2022);
+    ink(menuColor);gfx_circle(floor(W*.088),floor(menuY+menuRowH*.5),max(2,min(W*.027,menuRowH*.15)),menuActive,1);
+    menuActive?panel(1,menuY+1,max(1,floor(W*.019)),menuRowH-1,menuColor);
+    txt(W*.555,menuY+menuRowH*.51,min(W*.12,menuRowH*.66),W*.8,menuActive?(paletteMenu?menuColor:0xffc171):0xffefda,paletteMenu?(menuIdx==2?"Wild Psych":menuIdx?"Retro Warm":"API Cool"):menuIdx==0?"DECAPITATE":menuIdx==1?"IGNITE":"EMBER");
+    menuIdx+=1;
+  );
+);
+
+);
+
+(gfx_ext_flags&1) ? (
+
+  rdK=rubyFace/68;
+  gfx_set(0.153,0.161,0.165,1);
+  gfx_rect(0,140*rdK,rubyFace,max(0,gfx_h-140*rdK));
+  gfx_set(14/255,15/255,16/255,1);gfx_rect(0,140*rdK,rubyFace,rdK);
+  gfx_set(60/255,61/255,60/255,1);gfx_rect(0,154*rdK,rubyFace,rdK);
+  gfx_set(16/255,17/255,18/255,1);gfx_rect(0,165*rdK,rubyFace,rdK);
+  gfx_set(53/255,54/255,53/255,1);gfx_rect(0,166*rdK,rubyFace,rdK);
+  gfx_a=1; gfx_mode=0;
+  gmem[890000]=rubyFace;gmem[890001]=gfx_h;gmem[890002]=slider7;gmem[890003]=slider8;gmem[890005]=slider9;
+);
+
+// Upper drawer owns the entire embedded lower lip, including its top bevel.
+// Never pass a roller gesture to REAPER as an open-UI request (0x200).
+(gfx_ext_flags&1) && mouse_x>=0 && mouse_x<rubyFace && mouse_y>=150*rubyFace/68 && mouse_y<gfx_h ? (
+  gfx_ext_flags=gfx_ext_flags&(-513);
+);
+
+rubyWell?(
+ mouse_y=rwMouse;gfx_dest=-1;gfx_mode=0;gfx_a=1;
+ gfx_set(.112,.116,.119,1);gfx_rect(0,0,gfx_w,gfx_h);
+ gfx_blit(101,1,0,0,0,rubyFace,rwH,0,rwY,rubyFace,rwOut);
+);

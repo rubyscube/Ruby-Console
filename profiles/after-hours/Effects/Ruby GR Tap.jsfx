@@ -1,0 +1,34 @@
+desc:Ruby GR Tap
+version:1.1.0
+options:no_meter
+options:gmem=RubySSLremote1
+in_pin:Left
+in_pin:Right
+out_pin:Left
+out_pin:Right
+@block
+tn=get_host_placement(sidx,fl);
+a=128+((tn+1)*96+sidx-2)*64;
+tn==-1 && sidx>=3 && gmem[a-64+40]==sidx && gmem[a-64+31]==1 ? a-=64;
+tn==-1 && gmem[168]==sidx && gmem[159]==1 ? a=128;
+enabled=tn>=-1 && tn<1300 && fl==0 && sidx>=2 && sidx<98 && gmem[a+31]==1 && gmem[a+33]!=last;
+enabled ? (
+ last=gmem[a+33];
+ pow=0;left=samplesblock;
+);
+@sample
+enabled ? (
+ pow+=spl0*spl0+spl1*spl1;
+ left-=1;
+ left==0 ? (
+  blend=1-exp(-samplesblock/(srate*0.028));
+  dry+=blend*(gmem[a+32]/samplesblock-dry);
+  wet+=blend*(pow/samplesblock-wet);
+  amp=sqrt(wet/max(dry,0.000000000001));
+  db=-8.685889638*log(max(amp,0.00001));
+  gmem[a+34]=db;
+  gmem[a+35]=dry;
+  gmem[a+36]=time_precise();
+ );
+);
+

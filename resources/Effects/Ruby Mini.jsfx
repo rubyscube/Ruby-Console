@@ -1,0 +1,218 @@
+desc:Ruby Mini
+options:no_meter
+options:gmem=RubyStdRack
+@init
+gfx_ext_retina=1;gfx_ext_flags=256;
+@gfx 220 600
+function colour(c)(gfx_set(((c>>16)&255)/255,((c>>8)&255)/255,(c&255)/255,1););
+function readstr(p,s) local(i)(strcpy(s,"");i=0;while(i<19&&gmem[p+i]>0)(str_setchar(s,i,gmem[p+i]);i+=1;););
+function txt(x,y,sz,lim,c,s) local(i,j)(
+ gfx_setfont(1+floor(sz)%7,"Helvetica Neue",max(7,sz),'b');
+ gfx_measurestr(s,i,j);i>lim?(gfx_setfont(8,"Helvetica Neue",max(7,floor(sz*lim/i)),'b');gfx_measurestr(s,i,j););
+ while(i>lim && sz>5)(sz-=1;gfx_setfont(8,"Helvetica Neue",sz,'b');gfx_measurestr(s,i,j););
+ gfx_x=max(2,floor(x-i/2));gfx_y=max(1,floor(y-j/2));colour(c);gfx_drawstr(s,0,min(w-2,ceil(x+lim/2)+1),h);
+);
+function send(k,v,kind)(
+ gmem[b+2]=k;gmem[b+3]=v;gmem[b+4]=kind;gmem[b+5]=gmem[b+1];gmem[b+6]+=1;
+);
+tr=get_host_placement(slot,flags);
+b=256+((tr+1)*32+slot)*256;
+// The well has a fixed face even while REAPER widens its scroll thumb.
+rubyFace=gfx_w;
+(gfx_ext_flags&1)?(
+ rubyNominal=(tr==-1?110:68);
+ rubyTarget=rubyNominal*floor(.5+2*gfx_w/rubyNominal)/2;
+ gfx_w>=rubyTarget&&gfx_w<=rubyTarget*1.065?rubyFace=rubyTarget;
+ gfx_w>rubyFace?(gfx_set(.083,.085,.087,1);gfx_rect(rubyFace,0,gfx_w-rubyFace,gfx_h););
+);
+rubyWell=(gfx_ext_flags&1)&&rubyFace>0;
+rubyWell?(
+ rwK=rubyFace/rubyNominal;
+ rwH=floor(140*rwK+.5);rwY=floor(7*rwK+.5);rwOut=floor(140*rwK+.5);
+ gfx_getimgdim(101,rwA,rwB);
+ rwA!=rubyFace||rwB!=gfx_h?gfx_setimgdim(101,rubyFace,gfx_h);
+ gfx_dest=101;gfx_set(.112,.116,.119,1);gfx_rect(0,0,rubyFace,gfx_h);
+ rwMouse=mouse_y;mouse_y=(rwMouse-rwY)*rwH/rwOut;
+);
+
+w=rubyFace;h=gfx_h;
+(gfx_ext_flags&1)&&tr==-1?h=min(h,floor(w*140/110+.5));
+(gfx_ext_flags&1)&&tr>=0?(
+ rdK=w/68;h=min(h,140*rdK);
+ colour(0x27292a);gfx_rect(0,h,w,gfx_h-h);
+ colour(0x0e0f10);gfx_rect(0,h,w,rdK);
+ colour(0x3c3d3c);gfx_rect(0,h+rdK,w,rdK);
+);
+wheelIndex=-1;onDial=0;scale=min(w/75,h/146);
+ok=tr>=-1&&tr<128&&slot<32&&flags==0&&gmem[b+1]>0&&abs(time_precise()-gmem[b])<.6;
+colour(0x1b1c1c);gfx_rect(0,0,w,h);
+down=mouse_cap&1;tap=down&&!prev;
+ok&&tr==-1&&gmem[b+50]==26 ? (
+ scale=min(w/113,h/150);inside=mouse_x>=0&&mouse_x<w&&mouse_y>=0&&mouse_y<h;
+ colour(0x102331);gfx_rect(0,0,w,h);
+ gfx_gradrect(2,2,w-4,h-4,.29,.444,.56,1,0,0,0,0,-.09/h,-.084/h,-.08/h,0);
+ colour(0x91afbe);gfx_rect(3,2,w-6,1);
+ txt(w*.315,h*.061,11*scale,w*.50,0xfff4d8,"PULTEC");
+ txt(w*.74,h*.06,8.4*scale,w*.32,0xf8ead4,"EQP-1A");
+ tap&&inside&&mouse_y<h*.117?send(0,0,3);
+ colour(0xa1b5b7);gfx_rect(w*.07,.115*h,w*.86,1);
+ i=0;loop(9,
+ index=i==0?1:i==1?2:i==2?0:i==3?5:i==4?6:i==5?4:i==6?7:i==7?8:3;
+ freq=i==2||i==5||i==7;
+ v=gmem[b+32+index];x=w*(.185+.315*(i%3));y=h*(.235+.251*floor(i/3));
+ hot=inside&&abs(mouse_x-x)<.122*w&&abs(mouse_y-y)<h*.084&&mouse_y>h*.117&&mouse_y<h*.864;
+ hot?(onDial=1;wheelIndex=index;); hot&&tap?(grab=index+1;sy=mouse_y;sv=v;);
+ grab==index+1&&down&&sy!=mouse_y?send(index,max(0,min(1,sv+(sy-mouse_y)/max(110,h*(freq?.39:.66)))),1);
+ hot&&mouse_wheel!=0?(freq?send(index,max(0,min(1,v+sign(mouse_wheel)/(i==2?3:i==5?6:2))),5):send(index,sign(mouse_wheel)*(mouse_cap&8?.1:1),2);mouse_wheel=0;);
+ strcpy(#lab,i==0?"BOOST":i==1?"ATTEN":i==2?"LOW":i==3?"BOOST":i==4?"WIDTH":i==5?"HIGH":i==6?"ATTEN":i==7?"CUT":"OUT");
+ txt(x,y-.092*h,8.2*scale,.301*w,0xfff2d8,#lab);
+ rad=min(.090*w,.057*h);
+ colour(0x182939);gfx_circle(x,y+scale*1.8,rad*1.06,1,1);
+ j=0;loop(11,a=j*.47-2.35;colour(0xe6dfc7);gfx_circle(x+sin(a)*rad*1.18,y-cos(a)*rad*1.18,scale*.57,1,1);j+=1;);
+ colour(0x0a0b0c);gfx_circle(x,y,rad*.91,1,1);
+ a=v*4.7-2.35;
+ freq?(
+  colour(0x3d4040);gfx_circle(x,y,rad*.68,1,1);
+  colour(0x101114);j=-6;loop(14,gfx_circle(x+sin(a)*rad*j/8,y-cos(a)*rad*j/8,rad*(.33-j*.016),1,1);j+=1;);
+ ):(
+  j=0;loop(8,z=j*$pi/4+a;colour(0x17181a);gfx_circle(x+sin(z)*rad*.72,y-cos(z)*rad*.72,rad*.27,1,1);j+=1;);
+  colour(0x484849);gfx_circle(x,y-scale,rad*.69,1,1);
+  colour(0x1d1e20);gfx_circle(x,y,rad*.68,1,1);
+ );
+ colour(hot?0xffb762:0xffefdb);gfx_line(x,y,x+sin(a)*rad,y-cos(a)*rad,1);
+ readstr(b+104+index*13,#val);
+ txt(x,y+.094*h,8.8*scale,.289*w,0xfff6e2,#val);
+ i+=1;
+ );
+ i=0;loop(2,index=i+9;v=gmem[b+32+index];x=w*(.30+i*.425);
+ colour(0x152630);gfx_rect(x-w*.17,h*.877,w*.335,h*.094);
+ txt(x,h*.923,8*scale,w*.315,v?0xffe7bd:0xccd9de,i?(v?"POWER":"OFF"):(v?"EQ IN":"BYPASS"));
+ inside&&mouse_y>h*.869&&abs(mouse_x-x)<w*.18?wheelIndex=index;tap&&inside&&mouse_y>h*.869&&abs(mouse_x-x)<w*.18?send(index,1-v,5);i+=1;);
+ colour(0x272524);gfx_circle(w*.069,h*.924,5*scale,1,1);colour(v?0xfc3b19:0x4a2220);gfx_circle(w*.069,h*.924,3.5*scale,1,1);
+ colour(v?0xffbe7f:0x804240);gfx_circle(w*.062,h*.917,1.5*scale,1,1);
+ i=0;loop(2,x=w*(.055+.89*i);y=h*.059;colour(0x152430);gfx_circle(x,y,2.8*scale,1,1);colour(0x95a4a4);gfx_line(x-scale,y+scale,x+scale,y-scale);i+=1;);
+ gfx_ext_flags=(inside&&(onDial||grab||mouse_y<h*.117||mouse_y>h*.865))?(gfx_ext_flags&(-513)):(gfx_ext_flags|512);
+ !down&&grab?(send(grab-1,0,4);grab=0;);
+) :
+ok&&gmem[b+50]<24 ? (
+ model=gmem[b+50];gmem[b+9]=0;
+ inside=mouse_x>=0&&mouse_x<w&&mouse_y>=0&&mouse_y<h;
+ readstr(b+10,#title);
+ n=min(4,gmem[b+7]); row=h*.865/n;
+ colour(0x101010);gfx_rect(0,0,w,h);
+ wood=model==2||model==5||model==6||model==19;
+ wood?(j=0;loop(5,colour(j==1?0x865137:j==3?0x513021:0x382419);gfx_rect(j*scale*.58,0,scale*.65,h);gfx_rect(w-(j+1)*scale*.58,0,scale*.65,h);j+=1;););
+ skin=model==10?0x974f17:model==2?0x272624:model==3||model==4?0x68201a:model==8||model==9?0x142a24:model==13||model==18?0x323747:model==19||model==14?0x244541:model==20?0xd1c8ae:model==15?0x293555:model==21?0x152735:model==22?0x33302a:0x222324;
+ ink=model==10?0xffdfa0:model==20?0x2b3444:model==21?0x68dcea:model==8||model==9?0x8efab5:model==15?0xb7ccff:model==2?0xf6c178:0xe6c696;
+ readink=model==20?0x171c27:0xfff5de;
+ model==10?strcpy(#title,"AlterBoy"):model==11?strcpy(#title,"µ Shift"):model==4?strcpy(#title,"Devil Deluxe"):model==17?strcpy(#title,"PhaseMistress");
+ txt(w*.5,h*.067,12*scale,w*.83,inside&&mouse_y<h*.135?0xffb656:model==20?0xfff0da:ink,#title);
+ tap&&inside&&mouse_y<h*.135?send(0,0,3);
+ i=0;loop(n,
+  index=i; y=.135*h+row*(i+.5);v=gmem[b+32+i];
+  colour(model==10&&i>=2?0x8a231c:skin);gfx_rect(w*.04,y-row*.5,w*.92,row-1);
+  gfx_gradrect(w*.04,y-row*.5,w*.92,row-1,1,.88,.71,.073,0,0,0,0,0,0,0,-.073/row);
+  gfx_gradrect(w*.04,y+row*.19,w*.92,row*.31,0,0,0,0,0,0,0,0,0,0,0,.54/row);
+  gfx_set(1,1,1,.16);gfx_rect(w*.04,y-row*.5,w*.92,1);
+  readstr(b+104+i*34,#label);readstr(b+118+i*34,#val);
+  hit=inside&&abs(mouse_y-y)<row*.49;
+  model==2&&i==2?(hit?(onDial=1;wheelIndex=2;);
+   txt(w*.5,y-row*.328,8.7*scale,w*.8,ink,"STYLE");
+   j=0;loop(5,
+    x=w*(.148+.176*j); active=floor(v*4+.5)==j;
+    hot=hit&&abs(mouse_x-x)<.088*w;
+    colour(active?0xf69f42:hot?0x62574a:0x484544);gfx_rect(x-w*.08,y-row*.135,w*.16,row*.513);
+    colour(active?0xffda92:0x777470);gfx_rect(x-w*.08,y-row*.135,w*.16,scale*.75);
+    txt(x,y+row*.125,10.5*scale,w*.15,active?0x271e17:readink,j==0?"A":j==1?"E":j==2?"N":j==3?"T":"P");
+    hot&&tap?send(2,j/4,5);j+=1;
+   );
+  ):(
+   x=w*.733;rad=min(row*.346,w*.176);
+   hot=hit&&mouse_x>w*.505;
+   hot?(onDial=1;wheelIndex=index;);
+   hot&&tap?(grab=i+1;sy=mouse_y;sv=v;);
+   grab==i+1&&down&&sy!=mouse_y?send(i,max(0,min(1,sv+(sy-mouse_y)/max(110,h*.62)*(mouse_cap&8?.15:1))),1);
+   hot&&mouse_wheel!=0?(send(i,sign(mouse_wheel)*(mouse_cap&8?.1:1),2);mouse_wheel=0;);
+   txt(w*.281,y-row*.181,10.1*scale,w*.428,hot?0xffbd65:ink,#label);
+   txt(w*.281,y+row*.159,12.6*scale,w*.437,readink,#val);
+   colour(0x090909);gfx_circle(x,y+scale*1.3,rad,1,1);
+   colour(ink);j=0;loop(11,a=j*.47-2.35;gfx_circle(x+sin(a)*rad*1.14,y-cos(a)*rad*1.14,scale*(j==5?.95:.59),1,1);j+=1;);
+   cap=model==13||model==18?(i==1?0xc53c31:i==2?0xe3ae42:0x254a71):model==20?0x283955:model==10?0x34302c:model==21?0x193f49:0x242322;
+   a=v*4.7-2.35;
+   colour(0x797369);gfx_circle(x,y-scale*.63,rad*.9,1,1);
+   colour(0x121112);gfx_circle(x,y,rad*.91,1,1);
+   j=0;loop(12,z=j*$pi/6+a;colour(0x393738);gfx_circle(x+sin(z)*rad*.79,y-cos(z)*rad*.79,rad*.115,1,1);j+=1;);
+   colour(cap);gfx_circle(x,y,rad*.73,1,1);
+   gfx_set(1,1,1,.105);gfx_circle(x,y-scale*.65,rad*.65,0,1);
+   colour(hot?0xffb663:0xffefd4);j=0;loop(10,gfx_circle(x+sin(a)*rad*(.17+j*.078),y-cos(a)*rad*(.17+j*.078),scale*.88,1,1);j+=1;);
+  );i+=1;
+ );
+ grab&&!down?(send(grab-1,0,4);grab=0;);
+ gfx_ext_flags=(onDial||grab||(inside&&mouse_y<h*.135))?(gfx_ext_flags&(-513)):(gfx_ext_flags|512);
+):
+ok ? (
+ accent=gmem[b+8]; count=gmem[b+7];pages=ceil(count/4);page>=pages?page=0;
+ model=gmem[b+50];face=0x202124;model==1?(face=0x171618;accent=0xe3a375;);model==2?(face=0x272726;accent=0xf3eee1;);model==3?(face=0x682317;accent=0xfbd4a5;);model==4?(face=0x72281b;accent=0xeec49f;);model==5?(face=0x131416;accent=0xfb9672;);model==6?(face=0x303036;accent=0xebbe8f;);model==7?(face=0x222528;accent=0xd2e5eb;);model==8?(face=0x101412;accent=0x7de28b;);model==9?(face=0x101412;accent=0x95d980;);model==10?(face=0x163e43;accent=0xffe68a;);model==11?(face=0x2c2625;accent=0xc89c7b;);model==12?(face=0x26262b;accent=0xede8df;);model==13?(face=0x253746;accent=0xe7b26b;);model==14?(face=0x294340;accent=0xdcd7b5;);model==15?(face=0x1e1b1b;accent=0xebcca9;);model==16?(face=0x171819;accent=0xe4ad69;);model==17?(face=0x151519;accent=0xd5c9ed;);model==18?(face=0x243448;accent=0x94cced;);model==19?(face=0x263f39;accent=0xf4deaa;);model==20?(face=0xbdb5a7;accent=0x332f2e;);model==21?(face=0x16141c;accent=0x63cbd5;);model==22?(face=0x282827;accent=0xffeac4;);model==23?(face=0x171717;accent=0xeace9e;);model==24?(face=0x28282b;accent=0xe2dfd6;);model==25?(face=0x39433d;accent=0xe5e5d8;);model==26?(face=0x375a77;accent=0xe8eaf6;);model==27?(face=0xb5ab99;accent=0x251b17;);model==28?(face=0x205831;accent=0xfffff0;);
+ colour(model<24?0x543222:0x151516);gfx_rect(0,0,w,h);colour(face);gfx_rect(.026*w,.01*h,w*.948,h*.98);
+ readstr(b+10,#title);
+ colour(0x101112);gfx_rect(.026*w,0,w*.948,h*.15);
+ txt(.38*w,.074*h,10*scale,.64*w,model==20||model==27?0xe9d7bd:accent,#title);
+ sprintf(#pg,"%d/%d",page+1,pages);
+ txt(.866*w,.074*h,8*scale,.19*w,0xffedcd,#pg);
+ inside=mouse_x>=0&&mouse_y>=0&&mouse_x<w&&mouse_y<h;
+ tap&&inside&&mouse_y<h*.15?(mouse_x<w*.75?send(0,0,3):page=(page+1)%pages;);
+ row=h*.21; i=0;
+ loop(4,
+  index=i+page*4;
+  index==0&&gmem[b+50]==24 ? (
+    inside&&mouse_y>=.15*h&&mouse_y<h*.36?(onDial=1;wheelIndex=0;);mask=floor(gmem[b+32]*15+.5);
+    j=0;loop(4,
+     x=w*(.025+.24*j);y=h*.171;
+     lit=mask&(1<<j);
+     colour(0x0a0a0a);gfx_rect(x,y,.23*w,.17*h);
+     colour(lit?0xf3b95d:0x969494);gfx_rect(x+1,y+1,.23*w-2,.17*h-2);
+     sprintf(#sw,"%d",j+1);
+     txt(x+.115*w,y+.085*h,11*scale,.19*w,lit?0x301e10:0xffeaca,#sw);
+     tap&&mouse_x>x&&mouse_x<x+.23*w&&mouse_y>y&&mouse_y<y+.17*h?send(0,(mask~(1<<j))/15,5);
+     j+=1;
+    );
+  ) : index<count?(
+   q=b+32+index; v=gmem[q];
+   readstr(b+104+i*34,#label);readstr(b+118+i*34,#val);
+   y=h*.15+row*(i+.5);
+   hot=inside&&abs(mouse_y-y)<row*.49&&mouse_x>w*.60;
+   hot?(onDial=1;wheelIndex=index;); hot&&tap?(grab=index+1;sy=mouse_y;sv=v;);
+   grab==index+1&&down&&sy!=mouse_y?(send(index,max(0,min(1,sv+(sy-mouse_y)/max(120,h*.6))),1););
+   hot&&mouse_wheel!=0?(send(index,sign(mouse_wheel)*(mouse_cap&8?.1:1),2);mouse_wheel=0;);
+   model==10?(colour(i<2?0x986113:0x831a19);gfx_rect(w*.03,y-row*.49,w*.94,row*.98););
+ colour(0x383632);gfx_rect(w*.04,y-row*.49,w*.92,1);
+   gfx_gradrect(w*.042,y-row*.48,w*.916,row*.96,1,.96,.86,.065,0,0,0,0,0,0,0,-.065/row);
+   txt(w*.30,y-.19*row,8.6*scale,.48*w,accent,#label);
+   txt(w*.30,y+.17*row,10*scale,.48*w,model==20||model==27?0x171717:0xffefda,#val);
+   x=.771*w;rad=min(.134*w,row*.33);j=0;
+   loop(11,a=j*.455-2.275;colour(j==5?0xffe8c5:0x978469);gfx_circle(x+sin(a)*rad*1.29,y-cos(a)*rad*1.29,max(.7,scale*.73),1,1);j+=1;);
+   colour(0x080808);gfx_circle(x,y+scale,rad*1.08,1,1);colour(hot?accent:0x77716a);gfx_circle(x,y,rad,1,1);
+   colour(0x292728);gfx_circle(x,y,rad*.9,1,1);cap=model==13||model==18?(i==1?0xce3430:i==2?0xe5b13f:0x235280):model==28?0xc4c4bf:model==20?0x374760:0x161617;
+ z=0;loop(12,colour(0x0d0d0e);gfx_circle(x+sin(z*$pi/6)*rad*.81,y+cos(z*$pi/6)*rad*.81,rad*.15,1,1);z+=1;);
+ colour(cap);gfx_circle(x,y-scale*.4,rad*.76,1,1);
+ model==21?(colour(0x45bcda);gfx_circle(x,y,rad*.82,0,1););
+   a=v*4.55-2.275;colour(model==28?0x191916:0xfff2d5);j=0;loop(10,gfx_circle(x+sin(a)*rad*j*.075,y-cos(a)*rad*j*.075,scale*.85,1,1);j+=1;);
+  );i+=1;
+ );
+ gmem[b+9]=page;
+ grab&&!down?(send(grab-1,0,4);grab=0;);
+ gfx_ext_flags=(onDial||grab||(inside&&mouse_y<h*.15))?(gfx_ext_flags&(-513)):(gfx_ext_flags|512);
+):txt(w/2,h/2,10*scale,w*.8,0xefc685,"NO LINK");
+(gfx_ext_flags&1)&&tr>=0&&mouse_y>=h-3*rdK&&mouse_y<gfx_h?gfx_ext_flags=gfx_ext_flags&(-513);
+rubyWell&&ok?(
+ gmem[b+90]=!grab&&!(mouse_cap&3)?wheelIndex+1:0;
+ gmem[b+91]=mouse_cap;
+ gmem[b+92]=time_precise();
+);
+prev=down;
+
+rubyWell?(
+ mouse_y=rwMouse;gfx_dest=-1;gfx_mode=0;gfx_a=1;
+ gfx_set(.112,.116,.119,1);gfx_rect(0,0,gfx_w,gfx_h);
+ gfx_blit(101,1,0,0,0,rubyFace,rwH,0,rwY,rubyFace,rwOut);
+);

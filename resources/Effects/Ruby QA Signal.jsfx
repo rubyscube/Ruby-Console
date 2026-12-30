@@ -1,0 +1,16 @@
+desc:Ruby QA Signal
+options:no_meter
+slider1:1<1,16,1>Index
+@init
+t=0;
+@sample
+t+=1/srate;
+tempoX=1.45+.05*slider1;
+phase=t*tempoX+slider1*.37;beat=phase-floor(phase);
+env=.052*exp(-beat*(3+slider1%7))*(.64+.34*sin(t*2+slider1))+.001;
+// Isolated QA only. Four levels plus brief overload on strip 3.
+tier=(slider1-1)%4;
+env*=tier==0 ? .6 : tier==1 ? 2.6 : tier==2 ? 5.4 : 3.5;
+slider1==3 && (t-3*floor(t/3))<.11 ? env=.91;
+spl0=env*sin(t*822);
+spl1=env*(.74+.22*sin(t*3+slider1))*sin(t*952);
